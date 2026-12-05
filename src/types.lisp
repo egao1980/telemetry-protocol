@@ -25,10 +25,27 @@
   (max 0 (floor (* (- end-internal start-internal) 1000000000)
                 internal-time-units-per-second)))
 
+(defvar *id-random-state* nil
+  "Fallback state for ids when no secrets backend is set. Seeded per image.")
+
+#+sbcl
+(pushnew (lambda () (setf *id-random-state* nil)) sb-ext:*init-hooks*)
+
+(defun %fallback-hex (nbytes)
+  (let ((state (or *id-random-state*
+                   (setf *id-random-state* (make-random-state t)))))
+    (with-output-to-string (s)
+      (loop repeat nbytes
+            do (format s "~(~2,'0x~)" (random 256 state))))))
+
 (defun %hex-id (nbytes)
-  (with-output-to-string (s)
-    (loop repeat nbytes
-          do (format s "~2,'0x" (random 256)))))
+  "W3C trace-context id: 2*NBYTES lowercase hex, never all zero.
+   Uses secrets-protocol when a backend is set, else a per-image seeded state."
+  (loop for id = (if secrets-protocol:*secrets-backend*
+                     (secrets-protocol:token-hex nbytes)
+                     (%fallback-hex nbytes))
+        unless (every (lambda (c) (char= c #\0)) id)
+          return id))
 
 (defclass telemetry-span ()
   ((name :initarg :name :accessor telemetry-span-name)
