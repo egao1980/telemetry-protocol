@@ -10,7 +10,9 @@
                (:file "conditions")
                (:file "types")
                (:file "protocol")
-               (:file "recording"))
+               (:file "recording")
+               (:file "prometheus")
+               (:file "sbcl-gc" :if-feature :sbcl))
   :in-order-to ((test-op (test-op "telemetry-protocol/tests"))))
 
 (defsystem "telemetry-protocol/tests"
@@ -19,7 +21,8 @@
   :serial t
   :components ((:file "package")
                (:file "protocol-test")
-               (:file "ids-test"))
+               (:file "ids-test")
+               (:file "prometheus-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

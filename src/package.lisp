@@ -104,6 +104,34 @@
    #:use-noop-telemetry
    #:instrument-gen-ai-span
 
+   #:invalid-metric-value
+   #:invalid-metric-value-instrument
+   #:invalid-metric-value-value
+   #:aggregating-telemetry-backend
+   #:make-aggregating-telemetry-backend
+   #:use-aggregating-telemetry
+   #:metric-family
+   #:make-metric-family
+   #:metric-family-name
+   #:metric-family-type
+   #:metric-family-help
+   #:metric-family-unit
+   #:metric-family-samples
+   #:metric-sample
+   #:make-metric-sample
+   #:metric-sample-name
+   #:metric-sample-labels
+   #:metric-sample-value
+   #:collect-metrics
+   #:register-collector
+   #:unregister-collector
+   #:backend-collectors
+   #:render-prometheus
+   #:prometheus-content-type
+   #:prometheus-name
+   #:sbcl-gc-collector
+   #:make-sbcl-gc-collector
+
    #:+gen-ai-operation-name+
    #:+gen-ai-request-model+
    #:+gen-ai-response-model+
