@@ -1,5 +1,5 @@
 (defsystem "telemetry-protocol"
-  :version "0.2.1"
+  :version "0.3.0"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "egao1980"
   :license "MIT"
@@ -10,7 +10,9 @@
                (:file "conditions")
                (:file "types")
                (:file "protocol")
-               (:file "recording"))
+               (:file "recording")
+               (:file "prometheus")
+               (:file "sbcl-gc" :if-feature :sbcl))
   :in-order-to ((test-op (test-op "telemetry-protocol/tests"))))
 
 (defsystem "telemetry-protocol/tests"
@@ -19,7 +21,8 @@
   :serial t
   :components ((:file "package")
                (:file "protocol-test")
-               (:file "ids-test"))
+               (:file "ids-test")
+               (:file "prometheus-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

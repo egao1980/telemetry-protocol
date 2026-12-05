@@ -1,0 +1,23 @@
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{code="200",method="get"} 5.0
+http_requests_total{code="500",method="post"} 1.0
+# HELP queue_depth Items waiting.\nBackslash \\ here.
+# TYPE queue_depth gauge
+queue_depth{queue="a\"b\\c\nd"} 7.0
+queue_depth{queue="plain"} 1.2345678e+07
+# HELP request_duration_seconds Request latency.
+# TYPE request_duration_seconds histogram
+request_duration_seconds_bucket{le="0.1",route="/"} 1.0
+request_duration_seconds_bucket{le="0.5",route="/"} 3.0
+request_duration_seconds_bucket{le="1.0",route="/"} 3.0
+request_duration_seconds_bucket{le="2.5",route="/"} 4.0
+request_duration_seconds_bucket{le="+Inf",route="/"} 5.0
+request_duration_seconds_count{route="/"} 5.0
+request_duration_seconds_sum{route="/"} 9.5625
+# HELP active_sessions Open sessions.
+# TYPE active_sessions gauge
+active_sessions 2.0
+# HELP payload_bytes_total Payload size.
+# TYPE payload_bytes_total counter
+payload_bytes_total 1024.0
