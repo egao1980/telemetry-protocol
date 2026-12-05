@@ -22,6 +22,8 @@ Libs call `with-span` unconditionally. Default backend is a no-op.
 
 Correlate logs: put `trace-id` / `span-id` in `log-protocol:with-context` (`current-trace-id` / `current-span-id`). Do **not** emit spans through `log-protocol`.
 
+Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come from `secrets-protocol` when `*secrets-backend*` is set (e.g. `crypto-backend-ironclad`), else from a random state seeded once per image.
+
 Attribute names follow [OTel GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.*` constants exported). Spans carry `start-unix-ns` / `end-unix-ns` for exporters. `flush-telemetry` is a no-op on noop/recording.
 
 ## License

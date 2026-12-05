@@ -1,9 +1,9 @@
 (defsystem "telemetry-protocol"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "egao1980"
   :license "MIT"
-  :depends-on ()
+  :depends-on ("secrets-protocol")
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -14,11 +14,12 @@
   :in-order-to ((test-op (test-op "telemetry-protocol/tests"))))
 
 (defsystem "telemetry-protocol/tests"
-  :depends-on ("telemetry-protocol" "rove")
+  :depends-on ("telemetry-protocol" "secrets-protocol" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
-               (:file "protocol-test"))
+               (:file "protocol-test")
+               (:file "ids-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
