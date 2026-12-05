@@ -191,11 +191,18 @@ sum + count. Source for RENDER-PROMETHEUS."))
         s)))
 
 (defun %label-value (v)
-  (if (stringp v)
-      v
-      (let ((*print-base* 10) (*print-radix* nil) (*print-pretty* nil)
-            (*read-default-float-format* 'double-float))
-        (princ-to-string v))))
+  "Label value string for attribute value V, as Python str() prints it
+(prometheus_client calls str on label values):
+- string: as is
+- float, any format: shortest digits of its own format, Python style:
+  0.5, 1.0, 1e+20, 1e-05, nan, inf, -inf
+- integer: decimal, 200
+- ratio: N/D, 1/2 (str of fractions.Fraction)
+- other: PRINC."
+  (cond ((stringp v) v)
+        ((floatp v) (%python-str v))
+        (t (let ((*print-base* 10) (*print-radix* nil) (*print-pretty* nil))
+             (princ-to-string v)))))
 
 (defun %attribute-labels (attributes)
   "Attribute plist → alist (name . value-string) sorted by name. First key wins."
@@ -219,9 +226,11 @@ sum + count. Source for RENDER-PROMETHEUS."))
       ((or counter up-down-counter) (incf (%series-value series) value))
       (gauge (setf (%series-value series) value))
       (histogram
-       (let ((i (position-if (lambda (b) (<= value b)) (%istate-bounds st))))
-         (when i (incf (svref (%series-buckets series) i))))
-       (incf (%series-count series))
+       ;; NaN goes to _sum only: no bucket, no _count (prometheus_client).
+       (unless (%nan-p value)
+         (let ((i (position-if (lambda (b) (<= value b)) (%istate-bounds st))))
+           (when i (incf (svref (%series-buckets series) i))))
+         (incf (%series-count series)))
        (incf (%series-sum series) value)))))
 
 (defmethod record-instrument ((backend aggregating-telemetry-backend) instrument value
@@ -392,6 +401,15 @@ Shortest round-trip digits for X's own float format."
             ((<= k 0) (concatenate 'string "0." (zeros (- k)) digits))
             ((< k n) (concatenate 'string (subseq digits 0 k) "." (subseq digits k)))
             (t (concatenate 'string digits (zeros (- k n)) ".0"))))))
+
+(defun %python-str (x)
+  "Float X as Python str() prints it; X keeps its own float format."
+  (cond ((%nan-p x) "nan")
+        ((%infinite-p x) (if (plusp x) "inf" "-inf"))
+        ((zerop x) (if (minusp (float-sign x)) "-0.0" "0.0"))
+        (t (multiple-value-bind (digits k) (%float-digits (abs x))
+             (concatenate 'string (if (minusp x) "-" "")
+                          (%python-repr digits k))))))
 
 (defun %go-float (x)
   "X as prometheus_client floatToGoString prints it."

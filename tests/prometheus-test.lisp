@@ -187,3 +187,84 @@
       (ok (search "# TYPE sbcl_consed_bytes_total counter" (render-prometheus b)))
       (ok (search "# UNIT sbcl_gc_run_time_seconds seconds"
                   (render-prometheus b :format :openmetrics))))))
+
+;;; #10: label values print like Python str() of the same value.
+;;; Gold: prometheus_client 0.26.0, Gauge(...).labels(v) → generate_latest.
+
+(defun %label-out (v)
+  "Rendered value of label v for attribute value V."
+  (let* ((b (make-aggregating-telemetry-backend))
+         (out (progn (record (get-instrument b "x" :gauge) 1 :attributes (list "v" v))
+                     (render-prometheus b)))
+         (start (+ (search "v=\"" out) 3)))
+    (subseq out start (position #\" out :start start))))
+
+(deftest-parametrize label-value-numbers
+    ((value expected)
+     (0.5d0 "0.5")                      ; str(0.5)
+     (0.5f0 "0.5")                      ; single prints its own shortest digits
+     (0.1f0 "0.1")                      ; str(0.1)
+     (-2.5f0 "-2.5")                    ; str(-2.5)
+     (1d0 "1.0")                        ; str(1.0)
+     (12345678d0 "12345678.0")          ; str(12345678.0): no Go e+07 quirk
+     (1d20 "1e+20")                     ; str(1e20)
+     (1f20 "1e+20")
+     (1d-5 "1e-05")                     ; str(1e-5)
+     (0.3333333333333333d0 "0.3333333333333333") ; str(1/3)
+     (0d0 "0.0")                        ; str(0.0)
+     (-0d0 "-0.0")                      ; str(-0.0)
+     (200 "200")                        ; str(200)
+     (1/2 "1/2"))                       ; str(Fraction(1, 2))
+  (let ((got (%label-out value)))
+    (ok (equal expected got) (format nil "~s → ~s" value got))))
+
+#+sbcl
+(defun %nan ()
+  "A quiet double-float NaN (bits 7FF8000000000000)."
+  ;; (- inf inf) gets a wrong derived type (0.0d0) from SBCL's compiler.
+  (sb-kernel:make-double-float #x7FF80000 0))
+
+#+sbcl
+(deftest label-value-nan-inf
+  ;; str(nan) / str(inf) / str(-inf)
+  (loop for (value expected) in (list (list (%nan) "nan")
+                                      (list sb-ext:double-float-positive-infinity "inf")
+                                      (list sb-ext:double-float-negative-infinity "-inf")
+                                      (list sb-ext:single-float-positive-infinity "inf"))
+        for got = (%label-out value)
+        do (ok (equal expected got) (format nil "~s → ~s" expected got))))
+
+;;; #11: NaN observation adds to _sum only (prometheus_client 0.26.0).
+
+#+sbcl
+(deftest histogram-nan-observation
+  ;; Histogram(buckets=(1, 2)): observe 0.5, nan, 1.5 / nan alone / inf, -inf.
+  (let* ((nan (%nan))
+         (b (make-aggregating-telemetry-backend))
+         (h1 (get-instrument b "nan_obs" :histogram :boundaries '(1 2)))
+         (h2 (get-instrument b "nan_only" :histogram :boundaries '(1 2)))
+         (h3 (get-instrument b "inf_obs" :histogram :boundaries '(1 2))))
+    (dolist (v (list 0.5d0 nan 1.5d0)) (record h1 v))
+    (record h2 nan)
+    (record h3 sb-ext:double-float-positive-infinity)
+    (record h3 sb-ext:double-float-negative-infinity)
+    (ok (equal (format nil "# TYPE nan_obs histogram
+nan_obs_bucket{le=\"1.0\"} 1.0
+nan_obs_bucket{le=\"2.0\"} 2.0
+nan_obs_bucket{le=\"+Inf\"} 2.0
+nan_obs_count 2.0
+nan_obs_sum NaN
+# TYPE nan_only histogram
+nan_only_bucket{le=\"1.0\"} 0.0
+nan_only_bucket{le=\"2.0\"} 0.0
+nan_only_bucket{le=\"+Inf\"} 0.0
+nan_only_count 0.0
+nan_only_sum NaN
+# TYPE inf_obs histogram
+inf_obs_bucket{le=\"1.0\"} 1.0
+inf_obs_bucket{le=\"2.0\"} 1.0
+inf_obs_bucket{le=\"+Inf\"} 2.0
+inf_obs_count 2.0
+inf_obs_sum NaN
+")
+               (render-prometheus b)))))
