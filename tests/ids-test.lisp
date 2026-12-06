@@ -103,3 +103,41 @@
     (ok (string/= child here)))
   #-sbcl
   (skip "child image check is SBCL-only"))
+
+;;; #13: ids drawn on several threads at once never repeat.
+
+#+sbcl
+(defun %ids-from-threads (nthreads per-thread)
+  (let* ((gate (sb-thread:make-semaphore))
+         (threads
+           (loop repeat nthreads
+                 collect (sb-thread:make-thread
+                          (lambda ()
+                            (let ((secrets-protocol:*secrets-backend* nil))
+                              (sb-thread:wait-on-semaphore gate)
+                              (loop repeat per-thread
+                                    collect (telemetry-span-id
+                                             (make-telemetry-span :name "t")))))))))
+    (sb-thread:signal-semaphore gate nthreads)
+    (loop for th in threads append (sb-thread:join-thread th))))
+
+(deftest ids-unique-across-threads
+  #+sbcl
+  (let ((ids (%ids-from-threads 8 10000))
+        (seen (make-hash-table :test 'equal)))
+    (dolist (id ids) (setf (gethash id seen) t))
+    (ok (= 80000 (length ids)))
+    (ok (every (lambda (id) (%w3c-id-p id 16)) ids))
+    (ok (= 80000 (hash-table-count seen))))
+  #-sbcl
+  (skip "thread check is SBCL-only"))
+
+;;; The fallback path retries an all-zero draw too.
+
+(deftest fallback-retries-all-zero
+  (let ((secrets-protocol:*secrets-backend* nil)
+        (draws (list (make-string 16 :initial-element #\0) "00000000000000a1")))
+    (ok (equal "00000000000000a1"
+               (telemetry-protocol::%hex-id 8 (lambda (n)
+                                                 (declare (ignore n))
+                                                 (pop draws)))))))
