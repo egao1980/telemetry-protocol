@@ -26,24 +26,38 @@
                 internal-time-units-per-second)))
 
 (defvar *id-random-state* nil
-  "Fallback state for ids when no secrets backend is set. Seeded per image.")
+  "Fallback state for ids when no secrets backend is set. Seeded from the OS
+entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
+
+#+sbcl
+(sb-ext:defglobal **id-lock** (sb-thread:make-mutex :name "telemetry ids"))
 
 #+sbcl
 (pushnew (lambda () (setf *id-random-state* nil)) sb-ext:*init-hooks*)
 
-(defun %fallback-hex (nbytes)
-  (let ((state (or *id-random-state*
-                   (setf *id-random-state* (make-random-state t)))))
-    (with-output-to-string (s)
-      (loop repeat nbytes
-            do (format s "~(~2,'0x~)" (random 256 state))))))
+(defmacro %with-id-lock (&body body)
+  "One shared state is not thread-safe: draw under a lock (#13)."
+  #+sbcl `(sb-thread:with-mutex (**id-lock**) ,@body)
+  #-sbcl `(progn ,@body))
 
-(defun %hex-id (nbytes)
+(defun %fallback-hex (nbytes)
+  "2*NBYTES lowercase hex from one locked draw on the shared state."
+  (let ((n (%with-id-lock
+             (random (ash 1 (* 8 nbytes))
+                     (or *id-random-state*
+                         (setf *id-random-state* (make-random-state t)))))))
+    (format nil "~(~v,'0x~)" (* 2 nbytes) n)))
+
+(defun %draw-hex (nbytes)
+  (if secrets-protocol:*secrets-backend*
+      (secrets-protocol:token-hex nbytes)
+      (%fallback-hex nbytes)))
+
+(defun %hex-id (nbytes &optional (draw #'%draw-hex))
   "W3C trace-context id: 2*NBYTES lowercase hex, never all zero.
-   Uses secrets-protocol when a backend is set, else a per-image seeded state."
-  (loop for id = (if secrets-protocol:*secrets-backend*
-                     (secrets-protocol:token-hex nbytes)
-                     (%fallback-hex nbytes))
+   Uses secrets-protocol when a backend is set, else a locked state seeded
+   from OS entropy once per image. DRAW is for tests."
+  (loop for id = (funcall draw nbytes)
         unless (every (lambda (c) (char= c #\0)) id)
           return id))
 
