@@ -202,6 +202,31 @@
       (ok (eql (* nthreads per-thread)
                (%sample-value fams "lat" "lat_count" nil))))))
 
+;;; #16: GET-INSTRUMENT from many threads at once returns one instrument.
+
+(deftest get-instrument-concurrent-create
+  (let* ((b (make-aggregating-telemetry-backend))
+         (nthreads 8)
+         (per-thread 2000)
+         (gate (stack-concurrency:make-semaphore))
+         (threads
+           (loop repeat nthreads
+                 collect (stack-concurrency:make-thread
+                          (lambda ()
+                            (stack-concurrency:wait-on-semaphore gate)
+                            (let ((inst (get-instrument b "hits" :counter)))
+                              (loop repeat per-thread
+                                    do (record inst 1))
+                              inst))
+                          :name "telemetry get-instrument"))))
+    (stack-concurrency:signal-semaphore gate :count nthreads)
+    (let ((insts (loop for th in threads
+                       collect (stack-concurrency:join-thread th :timeout 60))))
+      (ok (= 1 (length (remove-duplicates insts :test #'eq))))
+      (ok (eq (first insts) (get-instrument b "hits" :counter)))
+      (ok (eql (* nthreads per-thread)
+               (%sample-value (collect-metrics b) "hits" "hits_total" nil))))))
+
 ;;; SBCL GC collector: names and types only.
 
 #+sbcl
