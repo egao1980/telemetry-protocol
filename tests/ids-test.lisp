@@ -106,31 +106,27 @@
 
 ;;; #13: ids drawn on several threads at once never repeat.
 
-#+sbcl
 (defun %ids-from-threads (nthreads per-thread)
-  (let* ((gate (sb-thread:make-semaphore))
+  (let* ((gate (stack-concurrency:make-semaphore))
          (threads
            (loop repeat nthreads
-                 collect (sb-thread:make-thread
+                 collect (stack-concurrency:make-thread
                           (lambda ()
                             (let ((secrets-protocol:*secrets-backend* nil))
-                              (sb-thread:wait-on-semaphore gate)
+                              (stack-concurrency:wait-on-semaphore gate)
                               (loop repeat per-thread
                                     collect (telemetry-span-id
                                              (make-telemetry-span :name "t")))))))))
-    (sb-thread:signal-semaphore gate nthreads)
-    (loop for th in threads append (sb-thread:join-thread th))))
+    (stack-concurrency:signal-semaphore gate :count nthreads)
+    (loop for th in threads append (stack-concurrency:join-thread th))))
 
 (deftest ids-unique-across-threads
-  #+sbcl
   (let ((ids (%ids-from-threads 8 10000))
         (seen (make-hash-table :test 'equal)))
     (dolist (id ids) (setf (gethash id seen) t))
     (ok (= 80000 (length ids)))
     (ok (every (lambda (id) (%w3c-id-p id 16)) ids))
-    (ok (= 80000 (hash-table-count seen))))
-  #-sbcl
-  (skip "thread check is SBCL-only"))
+    (ok (= 80000 (hash-table-count seen)))))
 
 ;;; The fallback path retries an all-zero draw too.
 
