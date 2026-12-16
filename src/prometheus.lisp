@@ -122,8 +122,7 @@ order (no collectors)."))
    (order :initform (make-array 8 :adjustable t :fill-pointer 0)
           :reader %backend-order)
    (collectors :initform nil :accessor %backend-collectors)
-   #+sbcl
-   (lock :initform (sb-thread:make-mutex :name "aggregating telemetry")
+   (lock :initform (stack-concurrency:make-lock :name "aggregating telemetry")
          :reader %backend-lock))
   (:documentation "Aggregates RECORD calls per instrument and attribute set:
 counter sum, up-down-counter sum, gauge last value, histogram buckets +
@@ -131,8 +130,7 @@ sum + count. Source for RENDER-PROMETHEUS."))
 
 (defmacro %with-backend-lock ((backend) &body body)
   "Serialise state access. Never signal or call user code inside."
-  #+sbcl `(sb-thread:with-mutex ((%backend-lock ,backend)) ,@body)
-  #-sbcl `(progn ,backend ,@body))
+  `(stack-concurrency:with-lock ((%backend-lock ,backend)) ,@body))
 
 (defun make-aggregating-telemetry-backend ()
   "A fresh AGGREGATING-TELEMETRY-BACKEND."

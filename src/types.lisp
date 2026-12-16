@@ -29,16 +29,14 @@
   "Fallback state for ids when no secrets backend is set. Seeded from the OS
 entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
 
-#+sbcl
-(sb-ext:defglobal **id-lock** (sb-thread:make-mutex :name "telemetry ids"))
+(defvar **id-lock** (stack-concurrency:make-lock :name "telemetry ids"))
 
 #+sbcl
 (pushnew (lambda () (setf *id-random-state* nil)) sb-ext:*init-hooks*)
 
 (defmacro %with-id-lock (&body body)
   "One shared state is not thread-safe: draw under a lock (#13)."
-  #+sbcl `(sb-thread:with-mutex (**id-lock**) ,@body)
-  #-sbcl `(progn ,@body))
+  `(stack-concurrency:with-lock (**id-lock**) ,@body))
 
 (defun %fallback-hex (nbytes)
   "2*NBYTES lowercase hex from one locked draw on the shared state."

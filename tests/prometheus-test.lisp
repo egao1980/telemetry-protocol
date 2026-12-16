@@ -167,6 +167,41 @@
       (record-metric b "jobs" 2)
       (ok (search (format nil "~%jobs_total 2.0~%") (render-prometheus b))))))
 
+;;; #15: RECORD from many threads at once loses no update.
+
+(defun %sample-value (families family-name sample-name labels)
+  (let ((s (find-if (lambda (s)
+                      (and (string= sample-name (metric-sample-name s))
+                           (equal labels (metric-sample-labels s))))
+                    (metric-family-samples (%family families family-name)))))
+    (and s (metric-sample-value s))))
+
+(deftest aggregating-backend-concurrent-records
+  (let* ((b (make-aggregating-telemetry-backend))
+         (hits (get-instrument b "hits" :counter))
+         (lat (get-instrument b "lat" :histogram :boundaries '(1 10)))
+         (nthreads 8)
+         (per-thread 2000)
+         (gate (stack-concurrency:make-semaphore))
+         (threads
+           (loop for i below nthreads
+                 collect (let ((shard (format nil "~d" (mod i 2))))
+                           (stack-concurrency:make-thread
+                            (lambda ()
+                              (stack-concurrency:wait-on-semaphore gate)
+                              (loop repeat per-thread
+                                    do (record hits 1 :attributes (list "shard" shard))
+                                       (record lat 5)))
+                            :name "telemetry recorder")))))
+    (stack-concurrency:signal-semaphore gate :count nthreads)
+    (dolist (th threads) (stack-concurrency:join-thread th :timeout 60))
+    (let ((fams (collect-metrics b))
+          (half (* per-thread (/ nthreads 2))))
+      (ok (eql half (%sample-value fams "hits" "hits_total" '(("shard" . "0")))))
+      (ok (eql half (%sample-value fams "hits" "hits_total" '(("shard" . "1")))))
+      (ok (eql (* nthreads per-thread)
+               (%sample-value fams "lat" "lat_count" nil))))))
+
 ;;; SBCL GC collector: names and types only.
 
 #+sbcl

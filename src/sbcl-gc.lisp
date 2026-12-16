@@ -33,4 +33,4 @@
                   (/ (float sb-ext:*gc-run-time* 1d0)
                      internal-time-units-per-second))
           (family "sbcl_threads" :gauge nil
-                  "Live Lisp threads." (length (sb-thread:list-all-threads))))))
+                  "Live Lisp threads." (length (stack-concurrency:all-threads))))))
