@@ -139,10 +139,14 @@ entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
 (defclass tracer-provider ()
   ((instruments :initform (make-hash-table :test 'equal)
                 :accessor tracer-provider-instruments)
+   (instruments-lock :initform (stack-concurrency:make-lock
+                                :name "telemetry instruments")
+                     :reader %tracer-provider-instruments-lock)
    (redaction-policy :initarg :redaction-policy
                      :initform nil
                      :accessor tracer-provider-redaction-policy))
-  (:documentation "Instrument registry. TELEMETRY-BACKEND is a provider."))
+  (:documentation "Instrument registry. TELEMETRY-BACKEND is a provider.
+GET-INSTRUMENT reads and writes INSTRUMENTS under a per-provider lock."))
 
 (defun tracer-provider-p (x)
   (typep x 'tracer-provider))

@@ -240,37 +240,44 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
     (:gauge 'gauge)
     (:histogram 'histogram)))
 
+(defun %provider-instrument (provider iname &optional new)
+  "Instrument named INAME on PROVIDER; absent and NEW given, NEW is stored
+and returned. One lock per provider (#16): racing creators get one instrument."
+  (stack-concurrency:with-lock ((%tracer-provider-instruments-lock provider))
+    (let ((table (tracer-provider-instruments provider)))
+      (or (gethash iname table)
+          (and new (setf (gethash iname table) new))))))
+
 (defgeneric get-instrument (provider name kind &key unit description boundaries)
   (:documentation "Create-or-return an instrument named NAME of KIND
-(:counter :up-down-counter :gauge :histogram) on PROVIDER.")
+(:counter :up-down-counter :gauge :histogram) on PROVIDER. Thread-safe:
+concurrent callers for one NAME get the same instrument.")
   (:method ((provider tracer-provider) name kind &key unit description boundaries)
     (let* ((iname (%instrument-name name))
            (ikind (%normalize-instrument-kind kind))
-           (existing (gethash iname (tracer-provider-instruments provider))))
-      (cond
-        (existing
-         (unless (eq ikind (telemetry-instrument-kind existing))
-           (restart-case
-               (error 'telemetry-error
-                      :message (format nil "instrument ~s is ~s, not ~s"
-                                       iname
-                                       (telemetry-instrument-kind existing)
-                                       ikind))
-             (use-value (value)
-               :report "Use a supplied instrument"
-               (return-from get-instrument value))))
-         existing)
-        (t
-         (let ((inst (apply #'make-instance (%instrument-class ikind)
-                            :name iname
-                            :kind ikind
-                            :unit unit
-                            :description description
-                            :provider provider
-                            (when (eq ikind :histogram)
-                              (list :boundaries (copy-list boundaries))))))
-           (setf (gethash iname (tracer-provider-instruments provider)) inst)
-           inst)))))
+           (inst (or (%provider-instrument provider iname)
+                     (%provider-instrument
+                      provider iname
+                      (apply #'make-instance (%instrument-class ikind)
+                             :name iname
+                             :kind ikind
+                             :unit unit
+                             :description description
+                             :provider provider
+                             (when (eq ikind :histogram)
+                               (list :boundaries (copy-list boundaries))))))))
+      ;; Signalled outside the lock: handlers run user code.
+      (unless (eq ikind (telemetry-instrument-kind inst))
+        (restart-case
+            (error 'telemetry-error
+                   :message (format nil "instrument ~s is ~s, not ~s"
+                                    iname
+                                    (telemetry-instrument-kind inst)
+                                    ikind))
+          (use-value (value)
+            :report "Use a supplied instrument"
+            (return-from get-instrument value))))
+      inst))
   (:method ((provider null) name kind &key unit description boundaries)
     (get-instrument (current-tracer-provider) name kind
                     :unit unit :description description :boundaries boundaries)))
