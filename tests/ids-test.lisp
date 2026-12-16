@@ -62,8 +62,11 @@
         seen
         (let ((seen (cons (asdf:component-name sys) seen)))
           (dolist (dep (asdf:system-depends-on sys) seen)
-            (when (stringp dep)
-              (setf seen (%system-dirs (asdf:primary-system-name dep) seen))))))))
+            (let ((dep-name (cond ((stringp dep) dep)
+                                  ((and (consp dep) (eq :version (first dep)))
+                                   (second dep)))))
+              (when dep-name
+                (setf seen (%system-dirs (asdf:primary-system-name dep-name) seen)))))))))
 
 #+sbcl
 (defun %child-trace-id ()
