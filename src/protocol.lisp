@@ -65,19 +65,23 @@
 
 ;;; Redaction — same key set journal / logs / spans share (A6/A7).
 
+(defparameter *default-redaction-patterns*
+  '("password" "passwd" "secret" "authorization" "api-key" "token"
+    "cookie" "set-cookie" "credential")
+  "Key patterns of MAKE-DEFAULT-REDACTION-POLICY. Matched on lower-case keys
+with camelCase split at word starts: apiKey, accessToken, Set-Cookie.")
+
 (defclass redaction-policy ()
   ((patterns :initarg :patterns
              :accessor redaction-policy-patterns
-             :initform '("password" "secret" "authorization" "api-key" "token"))))
+             :initform *default-redaction-patterns*)))
 
 (defun redaction-policy-p (x)
   (typep x 'redaction-policy))
 
 (defun make-default-redaction-policy (&key patterns)
   (make-instance 'redaction-policy
-                 :patterns (or patterns
-                               '("password" "secret" "authorization"
-                                 "api-key" "token"))))
+                 :patterns (or patterns *default-redaction-patterns*)))
 
 (defun %effective-redaction-policy (&optional provider)
   (or *redaction-policy*
@@ -91,8 +95,23 @@
     ((symbolp key) (string-downcase (symbol-name key)))
     (t (princ-to-string key))))
 
+(defun %split-camel (string)
+  "STRING with a - before each upper-case letter that follows a lower-case
+letter or digit: apiKey → api-Key."
+  (with-output-to-string (o)
+    (loop for prev = nil then c
+          for c across string
+          do (when (and prev (upper-case-p c)
+                        (or (lower-case-p prev) (digit-char-p prev)))
+               (write-char #\- o))
+             (write-char c o))))
+
+(defun %normal-key (key)
+  "KEY as a lower-case string, camelCase split by -."
+  (string-downcase (%split-camel (%attribute-key-string key))))
+
 (defun %key-segments (key)
-  (let ((s (string-downcase (%attribute-key-string key))))
+  (let ((s (%normal-key key)))
     (loop for start = 0 then (1+ pos)
           for pos = (position-if (lambda (c) (member c '(#\. #\- #\_)))
                                  s :start start)
@@ -101,9 +120,9 @@
 
 (defun %secret-attribute-key-p (key patterns)
   "Match password/secret/authorization/api-key/token without eating input_tokens."
-  (let* ((raw (string-downcase (%attribute-key-string key)))
+  (let* ((raw (%normal-key key))
          (dashed (substitute #\- #\_ raw))
-         (segments (%key-segments raw)))
+         (segments (%key-segments key)))
     (some (lambda (pattern)
             (let ((p (string-downcase (substitute #\- #\_ pattern))))
               (cond
@@ -129,6 +148,40 @@
           unless (%secret-attribute-key-p k (redaction-policy-patterns policy))
             collect k and collect v)))
 
+;;; Limits (#21) and the one path every stored attribute takes (#19).
+
+(defun %provider-limit (provider reader)
+  (and provider (tracer-provider-p provider) (funcall reader provider)))
+
+(defun %truncate-value (value limit)
+  (if (and limit (stringp value) (> (length value) limit))
+      (subseq value 0 limit)
+      value))
+
+(defun %clean-attributes (provider attributes)
+  "ATTRIBUTES redacted under PROVIDER's policy, string values cut to its
+value length limit."
+  (let ((limit (%provider-limit provider
+                                #'tracer-provider-attribute-value-length-limit)))
+    (loop for (k v) on (redact-attributes (%effective-redaction-policy provider)
+                                          attributes)
+            by #'cddr
+          collect k collect (%truncate-value v limit))))
+
+(defun %put-attributes (provider existing attributes)
+  "EXISTING plist with ATTRIBUTES set through %CLEAN-ATTRIBUTES: a known key
+is replaced in place, a new key appended while under PROVIDER's count limit.
+EXISTING is not modified."
+  (let ((limit (%provider-limit provider #'tracer-provider-attribute-count-limit))
+        (out (copy-list existing)))
+    (loop for (k v) on (%clean-attributes provider attributes) by #'cddr
+          for cell = (loop for tail on out by #'cddr
+                           when (equal (first tail) k) return tail)
+          do (cond (cell (setf (second cell) v))
+                   ((or (null limit) (< (floor (length out) 2) limit))
+                    (setf out (nconc out (list k v))))))
+    out))
+
 (defgeneric start-span (backend name &key parent attributes kind)
   (:documentation "Start a span named NAME. PARENT is a span, NIL (use *CURRENT-SPAN*),
 or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
@@ -143,7 +196,7 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
                               (t *current-trace-id*))
                   :parent-id (and p (telemetry-span-id p))
                   :kind kind
-                  :attributes attributes)))
+                  :attributes (%put-attributes backend nil attributes))))
       span))
   (:method ((backend null) name &key parent attributes kind)
     (start-span (%ensure-backend) name :parent parent :attributes attributes
@@ -155,7 +208,7 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
     (when span
       (when attributes
         (setf (telemetry-span-attributes span)
-              (append (telemetry-span-attributes span) (copy-list attributes))))
+              (%put-attributes backend (telemetry-span-attributes span) attributes)))
       (when status
         (setf (telemetry-span-status span) status))
       (unless (telemetry-span-end-internal span)
@@ -172,11 +225,13 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
 (defgeneric add-span-event (backend span name &key attributes)
   (:documentation "Append a timed event to SPAN.")
   (:method ((backend telemetry-backend) span name &key attributes)
-    (when span
+    (when (and span
+               (let ((limit (%provider-limit
+                             backend #'tracer-provider-event-count-limit)))
+                 (or (null limit)
+                     (< (length (telemetry-span-events span)) limit))))
       (push (make-telemetry-event :name (if (stringp name) name (string name))
-                                  :attributes (redact-attributes
-                                               (%effective-redaction-policy backend)
-                                               attributes))
+                                  :attributes (%put-attributes backend nil attributes))
             (telemetry-span-events span)))
     span)
   (:method ((backend null) span name &key attributes)
@@ -187,14 +242,19 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
   (:method ((backend telemetry-backend) span key value)
     (when span
       (let* ((k (if (stringp key) key (string-downcase (string key))))
-             (pair (redact-attributes (%effective-redaction-policy backend)
-                                      (list k value))))
-        (when pair
+             (pair (%clean-attributes backend (list k value)))
+             (old (telemetry-span-attributes span))
+             (limit (%provider-limit backend #'tracer-provider-attribute-count-limit)))
+        (when (and pair
+                   (or (null limit)
+                       (< (floor (length old) 2) limit)
+                       (loop for (ak) on old by #'cddr
+                             thereis (equal ak (first pair)))))
           (let ((rk (first pair))
                 (rv (second pair)))
             (setf (telemetry-span-attributes span)
                   (list* rk rv
-                         (loop for (ak av) on (telemetry-span-attributes span) by #'cddr
+                         (loop for (ak av) on old by #'cddr
                                unless (equal ak rk)
                                  collect ak and collect av)))))))
     span)
@@ -296,8 +356,7 @@ up-down-counter accepts signed values. No in-process aggregation.")
   (:method ((instrument telemetry-instrument) value &key attributes)
     (let* ((provider (or (telemetry-instrument-provider instrument)
                          (current-tracer-provider)))
-           (attrs (redact-attributes (%effective-redaction-policy provider)
-                                     attributes)))
+           (attrs (%put-attributes provider nil attributes)))
       (record-instrument provider instrument value :attributes attrs))))
 
 (defgeneric record-metric (backend name value &key attributes unit)

@@ -117,28 +117,41 @@ order (no collectors)."))
   '(0 5 10 25 50 75 100 250 500 750 1000 2500 5000 7500 10000)
   "OTel default explicit bucket boundaries.")
 
+(defparameter *default-series-limit* 2000
+  "Series kept per instrument by a new AGGREGATING-TELEMETRY-BACKEND (OTel's
+default cardinality limit). Points for further attribute sets go to one
+overflow series labelled otel_metric_overflow=\"true\".")
+
 (defclass aggregating-telemetry-backend (telemetry-backend)
   ((states :initform (make-hash-table :test 'eq) :reader %backend-states)
    (order :initform (make-array 8 :adjustable t :fill-pointer 0)
           :reader %backend-order)
    (collectors :initform nil :accessor %backend-collectors)
+   (series-limit :initarg :series-limit
+                 :initform *default-series-limit*
+                 :reader backend-series-limit
+                 :documentation "Most series per instrument, the overflow
+series not counted. NIL: no limit.")
    (lock :initform (stack-concurrency:make-lock :name "aggregating telemetry")
          :reader %backend-lock))
   (:documentation "Aggregates RECORD calls per instrument and attribute set:
 counter sum, up-down-counter sum, gauge last value, histogram buckets +
-sum + count. Source for RENDER-PROMETHEUS."))
+sum + count. At most SERIES-LIMIT series per instrument plus one overflow
+series (#21). Source for RENDER-PROMETHEUS."))
 
 (defmacro %with-backend-lock ((backend) &body body)
   "Serialise state access. Never signal or call user code inside."
   `(stack-concurrency:with-lock ((%backend-lock ,backend)) ,@body))
 
-(defun make-aggregating-telemetry-backend ()
-  "A fresh AGGREGATING-TELEMETRY-BACKEND."
-  (make-instance 'aggregating-telemetry-backend))
+(defun make-aggregating-telemetry-backend (&key (series-limit *default-series-limit*))
+  "A fresh AGGREGATING-TELEMETRY-BACKEND keeping at most SERIES-LIMIT series
+per instrument (NIL: no limit)."
+  (make-instance 'aggregating-telemetry-backend :series-limit series-limit))
 
-(defun use-aggregating-telemetry ()
+(defun use-aggregating-telemetry (&key (series-limit *default-series-limit*))
   "Install a fresh AGGREGATING-TELEMETRY-BACKEND as *TELEMETRY-BACKEND*."
-  (setf *telemetry-backend* (make-aggregating-telemetry-backend)
+  (setf *telemetry-backend* (make-aggregating-telemetry-backend
+                             :series-limit series-limit)
         *tracer-provider* nil
         *current-span* nil
         *current-trace-id* nil)
@@ -202,12 +215,18 @@ sum + count. Source for RENDER-PROMETHEUS."))
         (t (let ((*print-base* 10) (*print-radix* nil) (*print-pretty* nil))
              (princ-to-string v)))))
 
-(defun %attribute-labels (attributes)
-  "Attribute plist → alist (name . value-string) sorted by name. First key wins."
+(defun %attribute-labels (attributes &optional reserved)
+  "Attribute plist → alist (name . value-string) sorted by name. First key
+wins. An empty name is dropped; a name in RESERVED (le for a histogram)
+becomes exported_<name>."
   (let ((alist '()))
     (loop for (k v) on attributes by #'cddr
-          for name = (%sanitize (%attribute-key-string k) :colon nil)
-          unless (assoc name alist :test #'string=)
+          for raw = (%sanitize (%attribute-key-string k) :colon nil)
+          for name = (if (member raw reserved :test #'string=)
+                         (concatenate 'string "exported_" raw)
+                         raw)
+          unless (or (string= name "")
+                     (assoc name alist :test #'string=))
             do (push (cons name (%label-value v)) alist))
     (sort alist #'string< :key #'car)))
 
@@ -231,6 +250,26 @@ sum + count. Source for RENDER-PROMETHEUS."))
          (incf (%series-count series)))
        (incf (%series-sum series) value)))))
 
+(defparameter +overflow-labels+ '(("otel_metric_overflow" . "true"))
+  "Labels of the series that takes points past the series limit.")
+
+(defun %find-series (backend st labels)
+  "Series of LABELS in ST, made when new: past the backend's series limit
+the overflow series. Caller holds the lock."
+  (let* ((table (%istate-table st))
+         (limit (backend-series-limit backend)))
+    (flet ((make (labels)
+             (let ((new (%make-series labels (length (%istate-bounds st)))))
+               (vector-push-extend new (%istate-series st))
+               (setf (gethash labels table) new))))
+      (or (gethash labels table)
+          (if (and limit
+                   (>= (- (hash-table-count table)
+                          (if (gethash +overflow-labels+ table) 1 0))
+                       limit))
+              (or (gethash +overflow-labels+ table) (make +overflow-labels+))
+              (make labels))))))
+
 (defmethod record-instrument ((backend aggregating-telemetry-backend) instrument value
                               &key attributes)
   (loop until (%valid-value-p instrument value)
@@ -246,14 +285,11 @@ sum + count. Source for RENDER-PROMETHEUS."))
              (continue ()
                :report "Drop this point."
                (return-from record-instrument nil))))
-  (let ((labels (%attribute-labels attributes)))
+  (let ((labels (%attribute-labels attributes
+                                   (and (histogram-p instrument) '("le")))))
     (%with-backend-lock (backend)
       (let* ((st (%ensure-istate backend instrument))
-             (series (or (gethash labels (%istate-table st))
-                         (let ((new (%make-series labels
-                                                  (length (%istate-bounds st)))))
-                           (vector-push-extend new (%istate-series st))
-                           (setf (gethash labels (%istate-table st)) new)))))
+             (series (%find-series backend st labels)))
         (%observe st series instrument value))))
   value)
 
