@@ -203,3 +203,73 @@
       (ok (equal "mock" (%attr attrs +gen-ai-request-model+)))
       (ok (= 3 (%attr attrs +gen-ai-usage-input-tokens+)))
       (ok (= 8 (%attr attrs +gen-ai-usage-output-tokens+))))))
+
+;;; #19: redaction covers every path that stores attributes.
+
+(deftest redaction-covers-start-and-end-span
+  (let ((*redaction-policy* (make-default-redaction-policy))
+        (b (use-recording-telemetry)))
+    (with-span ("s" :attributes (list "authorization" "x" "password" "p"
+                                      "user" "nik"))
+      (end-span b *current-span* :attributes (list "api-key" "y" "route" "/")))
+    (let ((attrs (telemetry-span-attributes (first (recorded-spans b)))))
+      (ok (null (%attr attrs "authorization")))
+      (ok (null (%attr attrs "password")))
+      (ok (null (%attr attrs "api-key")))
+      (ok (equal "nik" (%attr attrs "user")))
+      (ok (equal "/" (%attr attrs "route"))))))
+
+(deftest redaction-camel-case-and-cookies
+  (let ((*redaction-policy* (make-default-redaction-policy))
+        (b (use-recording-telemetry)))
+    (with-span ("s")
+      (dolist (k '("apiKey" "accessToken" "cookie" "Set-Cookie" "passwd"
+                   "access_token" "userCredentials" "inputTokens" "userName"))
+        (set-span-attribute b *current-span* k "v")))
+    (let ((attrs (telemetry-span-attributes (first (recorded-spans b)))))
+      (ok (equal '("userName" "v" "inputTokens" "v") attrs)))))
+
+;;; #20: span and event times never go back.
+
+(deftest unix-nano-never-decreases
+  (let ((prev (telemetry-unix-nano))
+        (back 0)
+        (end (+ (get-internal-real-time) (* 2 internal-time-units-per-second))))
+    (loop while (< (get-internal-real-time) end)
+          do (let ((n (telemetry-unix-nano)))
+               (when (< n prev) (incf back))
+               (setf prev n)))
+    (ok (zerop back))))
+
+;;; #21: span attribute, value length and event limits.
+
+(deftest span-limits-default
+  (let ((b (make-recording-telemetry-backend)))
+    (ok (= 128 (tracer-provider-attribute-count-limit b)))
+    (ok (= 128 (tracer-provider-event-count-limit b)))
+    (ok (null (tracer-provider-attribute-value-length-limit b)))))
+
+(deftest span-limits-drop-and-truncate
+  (let ((b (make-instance 'recording-telemetry-backend
+                          :attribute-count-limit 3
+                          :event-count-limit 2
+                          :attribute-value-length-limit 4)))
+    (let ((sp (start-span b "s" :attributes (list "a" 1 "b" "long-value"))))
+      (set-span-attribute b sp "c" 3)
+      (set-span-attribute b sp "d" 4)       ; over the limit: dropped
+      (set-span-attribute b sp "a" 10)      ; existing key: replaced
+      (dotimes (i 5)
+        (add-span-event b sp "e" :attributes (list "k" "123456" "x" 1 "y" 2 "z" 3)))
+      (end-span b sp :attributes (list "e" 5))
+      (let ((attrs (telemetry-span-attributes sp)))
+        (ok (= 6 (length attrs)))
+        (ok (= 10 (%attr attrs "a")))
+        (ok (equal "long" (%attr attrs "b")))
+        (ok (= 3 (%attr attrs "c")))
+        (ok (null (%attr attrs "d")))
+        (ok (null (%attr attrs "e"))))
+      (ok (= 2 (length (telemetry-span-events sp))))
+      (let ((eattrs (telemetry-event-attributes
+                     (first (telemetry-span-events sp)))))
+        (ok (= 6 (length eattrs)))
+        (ok (equal "1234" (%attr eattrs "k")))))))

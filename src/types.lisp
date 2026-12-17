@@ -12,14 +12,13 @@
 (defparameter +gen-ai-tool-name+ "gen_ai.tool.name")
 (defparameter +gen-ai-agent-name+ "gen_ai.agent.name")
 
-(defconstant +unix-epoch-universal+ 2208988800)
-
 (defun telemetry-unix-nano ()
-  "Unix time in nanoseconds. Second resolution + internal-real-time remainder."
-  (let* ((sec (- (get-universal-time) +unix-epoch-universal+))
-         (frac (mod (get-internal-real-time) internal-time-units-per-second)))
-    (+ (* sec 1000000000)
-       (floor (* frac 1000000000) internal-time-units-per-second))))
+  "Unix time in nanoseconds, from one reading of DATETIME-PROTOCOL:NOW
+(*CLOCK*; sub-second on SBCL, whole seconds elsewhere). Never mixes two
+clocks, so successive calls do not go back (#20)."
+  (let ((now (datetime-protocol:now)))
+    (+ (* (datetime-protocol:instant-seconds now) 1000000000)
+       (datetime-protocol:instant-nanos now))))
 
 (defun %duration-ns (start-internal end-internal)
   (max 0 (floor (* (- end-internal start-internal) 1000000000)
@@ -144,9 +143,25 @@ entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
                      :reader %tracer-provider-instruments-lock)
    (redaction-policy :initarg :redaction-policy
                      :initform nil
-                     :accessor tracer-provider-redaction-policy))
-  (:documentation "Instrument registry. TELEMETRY-BACKEND is a provider.
-GET-INSTRUMENT reads and writes INSTRUMENTS under a per-provider lock."))
+                     :accessor tracer-provider-redaction-policy)
+   (attribute-count-limit :initarg :attribute-count-limit
+                          :initform 128
+                          :accessor tracer-provider-attribute-count-limit
+                          :documentation "Most attributes kept per span, event
+or metric point; extra new keys are dropped. NIL: no limit.")
+   (attribute-value-length-limit :initarg :attribute-value-length-limit
+                                 :initform nil
+                                 :accessor tracer-provider-attribute-value-length-limit
+                                 :documentation "String attribute values are cut
+to this many characters. NIL (default, as OTel): no limit.")
+   (event-count-limit :initarg :event-count-limit
+                      :initform 128
+                      :accessor tracer-provider-event-count-limit
+                      :documentation "Most events kept per span; later events
+are dropped. NIL: no limit."))
+  (:documentation "Instrument registry and limits. TELEMETRY-BACKEND is a
+provider. GET-INSTRUMENT reads and writes INSTRUMENTS under a per-provider
+lock. Limit defaults follow the OTel SDK (#21)."))
 
 (defun tracer-provider-p (x)
   (typep x 'tracer-provider))

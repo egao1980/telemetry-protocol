@@ -139,6 +139,12 @@
    #:+gen-ai-usage-input-tokens+
    #:+gen-ai-usage-output-tokens+
    #:+gen-ai-tool-name+
-   #:+gen-ai-agent-name+))
+   #:+gen-ai-agent-name+
+   #:tracer-provider-attribute-count-limit
+   #:tracer-provider-attribute-value-length-limit
+   #:tracer-provider-event-count-limit
+   #:*default-redaction-patterns*
+   #:backend-series-limit
+   #:*default-series-limit*))
 
 (in-package #:telemetry-protocol)

@@ -24,6 +24,21 @@ Correlate logs: put `trace-id` / `span-id` in `log-protocol:with-context` (`curr
 
 Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come from `secrets-protocol` when `*secrets-backend*` is set (e.g. `crypto-backend-ironclad`), else from one locked random state seeded from OS entropy once per image (safe from any thread).
 
+Redaction: bind `*redaction-policy*` (or set a provider's `tracer-provider-redaction-policy`) to `(make-default-redaction-policy)`. Every stored attribute goes through it: `start-span` / `with-span`, `end-span`, `set-span-attribute`, `add-span-event`, `record`. Keys match case-insensitively with camelCase split (`apiKey`, `accessToken`, `Set-Cookie`); defaults are in `*default-redaction-patterns*`.
+
+Limits (OTel SDK defaults), set per provider with initargs:
+
+| Initarg / accessor | Default | Effect |
+|---|---|---|
+| `:attribute-count-limit` / `tracer-provider-attribute-count-limit` | 128 | new keys past it are dropped (span, event, metric point) |
+| `:attribute-value-length-limit` / `tracer-provider-attribute-value-length-limit` | NIL | string values cut to this length |
+| `:event-count-limit` / `tracer-provider-event-count-limit` | 128 | later events dropped |
+| `make-aggregating-telemetry-backend :series-limit` / `backend-series-limit` | 2000 (`*default-series-limit*`) | further attribute sets go to one `otel_metric_overflow="true"` series |
+
+Prometheus labels: a histogram attribute `le` is exported as `exported_le`; empty label names are dropped.
+
+Span and event times come from `datetime-protocol:now` (`*clock*`), one reading per timestamp.
+
 Attribute names follow [OTel GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.*` constants exported). Spans carry `start-unix-ns` / `end-unix-ns` for exporters. `flush-telemetry` is a no-op on noop/recording.
 
 ## License

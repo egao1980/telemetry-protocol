@@ -328,3 +328,42 @@ inf_obs_count 2.0
 inf_obs_sum NaN
 ")
                (render-prometheus b)))))
+
+;;; #21: series cap with an overflow series; valid label names.
+
+(defun %series-count (backend)
+  (loop for f in (collect-metrics backend)
+        sum (length (metric-family-samples f))))
+
+(deftest series-limit-default
+  (ok (= 2000 (backend-series-limit (make-aggregating-telemetry-backend)))))
+
+(deftest series-limit-overflow
+  (let* ((b (make-aggregating-telemetry-backend :series-limit 100))
+         (c (get-instrument b "hits" :counter)))
+    (dotimes (i 10000)
+      (record c 1 :attributes (list "path" (format nil "/~d" i))))
+    (let* ((samples (metric-family-samples (first (collect-metrics b))))
+           (over (find '(("otel_metric_overflow" . "true")) samples
+                       :key #'metric-sample-labels :test #'equal)))
+      (ok (= 101 (length samples)))
+      (ok over)
+      (ok (= 9900 (metric-sample-value over))))
+    ;; Known series still take points after the cap.
+    (record c 5 :attributes (list "path" "/0"))
+    (ok (= 6 (metric-sample-value
+              (find '(("path" . "/0"))
+                    (metric-family-samples (first (collect-metrics b)))
+                    :key #'metric-sample-labels :test #'equal))))
+    (ok (= 101 (%series-count b)))))
+
+(deftest histogram-le-and-empty-label-names
+  (let* ((b (make-aggregating-telemetry-backend))
+         (h (get-instrument b "h" :histogram :boundaries '(1))))
+    (record h 0.5 :attributes (list "le" "x" "" "e" nil "n" "k" "v"))
+    (ok (equal (format nil "# TYPE h histogram~%~
+                            h_bucket{exported_le=\"x\",k=\"v\",le=\"1.0\"} 1.0~%~
+                            h_bucket{exported_le=\"x\",k=\"v\",le=\"+Inf\"} 1.0~%~
+                            h_count{exported_le=\"x\",k=\"v\"} 1.0~%~
+                            h_sum{exported_le=\"x\",k=\"v\"} 0.5~%")
+               (render-prometheus b)))))
