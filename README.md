@@ -41,6 +41,34 @@ Span and event times come from `datetime-protocol:now` (`*clock*`), one reading 
 
 Attribute names follow [OTel GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.*` constants exported). Spans carry `start-unix-ns` / `end-unix-ns` for exporters. `flush-telemetry` is a no-op on noop/recording.
 
+## Scoped attributes
+
+```lisp
+(stack-telemetry:with-telemetry-attributes
+    ("tenant.id" "sales" "session.id" id
+     (:metrics "region") region (:spans "request.id") request-id)
+  (run-request))
+```
+
+Use flat key and value forms, evaluated once from left to right.
+Ordinary keys apply to both spans and metrics. The keys `user.id`,
+`session.id` and `gen_ai.conversation.id` default to spans to avoid a
+metric series for each ID. Tag a key with `:spans`, `:metrics` or `:both`
+to select its destination explicitly. The rule applies to context keys.
+Attributes supplied directly to a span or metric keep their meaning.
+
+An inner binding replaces the outer value and destination of the same
+key for its dynamic extent. The last binding wins within a scope.
+Explicit call attributes take priority, including when space is limited.
+Provider limits and redaction apply at recording time. A span captures
+the context when it starts. Later events and updates do not add it again.
+
+The macro returns the body's values and restores the outer scope on exit.
+When scheduling work, capture and rebind `*telemetry-attributes*` with
+the other telemetry specials. Treat its value as opaque. Its default is nil.
+Malformed binding lists signal a macro expansion error. Existing conditions
+and restarts are unchanged.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
