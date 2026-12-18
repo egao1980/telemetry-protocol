@@ -56,25 +56,20 @@
 ;;; same seed, so ids taken from it would match.
 
 #+sbcl
-(defun %system-dirs (name &optional seen)
-  (let ((sys (asdf:find-system name)))
-    (if (or (null sys) (member (asdf:component-name sys) seen :test #'string=))
-        seen
-        (let ((seen (cons (asdf:component-name sys) seen)))
-          (dolist (dep (asdf:system-depends-on sys) seen)
-            (let ((dep-name (cond ((stringp dep) dep)
-                                  ((and (consp dep) (eq :version (first dep)))
-                                   (second dep)))))
-              (when dep-name
-                (setf seen (%system-dirs (asdf:primary-system-name dep-name) seen)))))))))
+(defun %system-dirs (name)
+  ;; Let ASDF resolve version and feature dependencies for this platform.
+  (let ((systems (asdf:required-components (asdf:find-system name)
+                                           :other-systems t
+                                           :keep-component 'asdf:system)))
+    (remove-duplicates
+     (loop for system in systems
+           for directory = (asdf:system-source-directory system)
+           when directory collect (namestring directory))
+     :test #'string=)))
 
 #+sbcl
 (defun %child-trace-id ()
-  (let* ((dirs (remove-duplicates
-                (mapcar (lambda (n)
-                          (namestring (asdf:system-source-directory n)))
-                        (%system-dirs "telemetry-protocol"))
-                :test #'string=))
+  (let* ((dirs (%system-dirs "telemetry-protocol"))
          (load-form (format nil "(progn (setf asdf:*central-registry* '~s) ~
                                   (asdf:load-system \"telemetry-protocol\"))"
                             dirs))

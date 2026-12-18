@@ -25,6 +25,8 @@
    #:*telemetry-backend*
    #:*current-span*
    #:*current-trace-id*
+   #:*telemetry-attributes*
+   #:with-telemetry-attributes
    #:*redaction-policy*
 
    #:telemetry-span
@@ -140,6 +142,14 @@
    #:+gen-ai-usage-output-tokens+
    #:+gen-ai-tool-name+
    #:+gen-ai-agent-name+
+   #:+user-id+
+   #:+session-id+
+   #:+gen-ai-conversation-id+
+   #:+gen-ai-provider-name+
+   #:+gen-ai-response-finish-reasons+
+   #:+error-type+
+   #:+gen-ai-usage-cache-read-input-tokens+
+   #:+gen-ai-usage-cache-creation-input-tokens+
    #:tracer-provider-attribute-count-limit
    #:tracer-provider-attribute-value-length-limit
    #:tracer-provider-event-count-limit

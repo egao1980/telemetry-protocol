@@ -1,5 +1,5 @@
 (defsystem "telemetry-protocol"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"

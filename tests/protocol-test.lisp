@@ -273,3 +273,91 @@
                      (first (telemetry-span-events sp)))))
         (ok (= 6 (length eattrs)))
         (ok (equal "1234" (%attr eattrs "k")))))))
+
+(deftest semantic-attribute-names
+  (ok (equal (list +user-id+ +session-id+ +gen-ai-conversation-id+
+                   +gen-ai-provider-name+ +gen-ai-response-finish-reasons+
+                   +error-type+ +gen-ai-usage-cache-read-input-tokens+
+                   +gen-ai-usage-cache-creation-input-tokens+)
+             '("user.id" "session.id" "gen_ai.conversation.id"
+               "gen_ai.provider.name" "gen_ai.response.finish_reasons"
+               "error.type" "gen_ai.usage.cache_read.input_tokens"
+               "gen_ai.usage.cache_creation.input_tokens"))))
+
+(deftest scoped-attribute-routing
+  (let ((b (make-recording-telemetry-backend))
+        (*telemetry-attributes* nil)
+        (*redaction-policy* (make-default-redaction-policy)))
+    (with-telemetry-attributes
+        ("tenant.id" "sales" +user-id+ "alice" +session-id+ "s1"
+         +gen-ai-conversation-id+ "c1" (:metrics "region") "west"
+         (:spans "request") 7 "apiKey" "secret")
+      (with-span ("request" :backend b)
+        (record-metric b "requests" 1)))
+    (let ((span (telemetry-span-attributes (first (recorded-spans b))))
+          (point (telemetry-metric-attributes (first (recorded-metrics b)))))
+      (ok (equal "sales" (%attr span "tenant.id")))
+      (ok (equal "sales" (%attr point "tenant.id")))
+      (ok (equal "alice" (%attr span "user.id")))
+      (ok (equal "s1" (%attr span "session.id")))
+      (ok (equal "c1" (%attr span "gen_ai.conversation.id")))
+      (ok (eql 7 (%attr span "request")))
+      (ok (null (%attr span "region")))
+      (ok (null (%attr span "apiKey")))
+      (ok (equal "west" (%attr point "region")))
+      (ok (= 4 (length point))))))
+
+(deftest scoped-attributes-shadow-and-unwind
+  (let* ((b (make-recording-telemetry-backend))
+         (counter (get-instrument b "requests" :counter))
+         (*telemetry-attributes* nil)
+         (calls 0))
+    (ok (equal '(1 2)
+               (multiple-value-list
+                (with-telemetry-attributes ((progn (incf calls) "k") (incf calls))
+                  (values 1 2)))))
+    (ok (= 2 calls))
+    (with-telemetry-attributes ("k" "old" "k" "outer")
+      (catch 'exit
+        (with-telemetry-attributes ((:spans "k") "inner" (:both "session.id") "s")
+          (record counter 1)
+          (let ((attrs (telemetry-metric-attributes (first (recorded-metrics b)))))
+            (ok (equal '("session.id" "s") attrs)))
+          (let ((span (start-span b "inner")))
+            (ok (equal "inner" (%attr (telemetry-span-attributes span) "k")))
+            (end-span b span))
+          (throw 'exit nil)))
+      (let ((span (start-span b "outer")))
+        (ok (equal '("k" "outer") (telemetry-span-attributes span)))
+        (end-span b span)))
+    (ok (null *telemetry-attributes*))
+    (ok (signals (macroexpand-1 '(with-telemetry-attributes ("missing"))) 'error))))
+
+(deftest scoped-attributes-respect-limits
+  (let ((b (make-instance 'recording-telemetry-backend
+                          :attribute-count-limit 2 :attribute-value-length-limit 3))
+        (explicit (list "k" "direct" "local" 42)))
+    (with-telemetry-attributes ("a" 1 "b" 2 "k" "scope")
+      (with-span ("request" :backend b :attributes explicit)
+        (record-metric b "requests" 1 :attributes explicit)))
+    (dolist (attrs (list (telemetry-span-attributes (first (recorded-spans b)))
+                         (telemetry-metric-attributes (first (recorded-metrics b)))))
+      (ok (equal "dir" (%attr attrs "k")))
+      (ok (eql 42 (%attr attrs "local")))
+      (ok (= 4 (length attrs))))
+    (ok (equal '("k" "direct" "local" 42) explicit))))
+
+(deftest scoped-attributes-across-workers
+  (let ((b (make-aggregating-telemetry-backend)))
+    (with-telemetry-attributes ("tenant.id" "sales" "session.id" "private")
+      (let ((context *telemetry-attributes*))
+        (stack-concurrency:join-thread
+         (stack-concurrency:make-thread
+          (lambda ()
+            (let ((*telemetry-attributes* context))
+              (record-metric b "jobs" 1)))
+          :name "telemetry context")
+         :timeout 30)))
+    (let ((text (render-prometheus b)))
+      (ok (search "tenant_id=\"sales\"" text))
+      (ok (not (search "private" text))))))

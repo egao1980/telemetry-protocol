@@ -30,6 +30,73 @@
   "When bound to a REDACTION-POLICY, strip secret keys from attributes.
    NIL (default) is a no-op so existing tests stay unchanged.")
 
+(defvar *telemetry-attributes* nil
+  "Opaque scoped defaults. Capture and rebind this value when scheduling work.")
+
+(defun %unshadowed-attributes (attributes seen)
+  (loop for (key value) on attributes by #'cddr
+        unless (gethash key seen)
+          collect key and collect value))
+
+(defun %default-attribute-destination (key)
+  (if (or (equal key +user-id+)
+          (equal key +session-id+)
+          (equal key +gen-ai-conversation-id+))
+      :spans
+      :both))
+
+(defun %extend-telemetry-attributes (parent bindings)
+  "Build fresh span and metric plists. A winning key shadows both destinations."
+  (unless bindings
+    (return-from %extend-telemetry-attributes parent))
+  (let ((seen (make-hash-table :test #'equal))
+        (spans nil)
+        (metrics nil))
+    ;; Reverse only the fresh list, after all key and value forms ran.
+    (loop for (tag key value) in (nreverse bindings)
+          unless (gethash key seen)
+            do (setf (gethash key seen) t)
+               (let ((destination (or tag (%default-attribute-destination key))))
+                 (unless (eq destination :metrics)
+                   (setf spans (list* key value spans)))
+                 (unless (eq destination :spans)
+                   (setf metrics (list* key value metrics)))))
+    (cons (nconc spans (%unshadowed-attributes (car parent) seen))
+          (nconc metrics (%unshadowed-attributes (cdr parent) seen)))))
+
+(defmacro with-telemetry-attributes (bindings &body body)
+  "Run BODY with scoped KEY VALUE defaults for new spans and metric points.
+Tag a key with (:SPANS key), (:METRICS key) or (:BOTH key) to override routing.
+Untagged user, session and conversation IDs default to spans only."
+  (let ((size (list-length bindings)))
+    (unless (and size (evenp size))
+      (error 'telemetry-error :message "Expected a list of key/value pairs")))
+  (let ((entries
+          (loop for (key value) on bindings by #'cddr
+                for tagged = (and (consp key) (keywordp (first key)))
+                when (and tagged
+                          (not (and (member (first key) '(:spans :metrics :both))
+                                    (consp (cdr key)) (null (cddr key)))))
+                  do (error 'telemetry-error
+                            :message "Expected (:spans key), (:metrics key) or (:both key)")
+                collect (if tagged
+                            `(list ,(first key) ,(second key) ,value)
+                            `(list nil ,key ,value)))))
+    `(let ((*telemetry-attributes*
+             (%extend-telemetry-attributes *telemetry-attributes* (list ,@entries))))
+       ,@body)))
+
+(defun %with-attribute-defaults (attributes defaults)
+  "Keep explicit pairs first and exclude their keys from the raw defaults."
+  (cond ((null defaults) attributes)
+        ((null attributes) (copy-list defaults))
+        (t
+         (let* ((seen (make-hash-table :test #'equal))
+                (explicit (loop for (key value) on attributes by #'cddr
+                                do (setf (gethash key seen) t)
+                                collect key collect value)))
+           (nconc explicit (%unshadowed-attributes defaults seen))))))
+
 (defun current-tracer-provider ()
   (or *tracer-provider* *telemetry-backend* (make-noop-telemetry-backend)))
 
@@ -168,19 +235,35 @@ value length limit."
             by #'cddr
           collect k collect (%truncate-value v limit))))
 
-(defun %put-attributes (provider existing attributes)
-  "EXISTING plist with ATTRIBUTES set through %CLEAN-ATTRIBUTES: a known key
-is replaced in place, a new key appended while under PROVIDER's count limit.
-EXISTING is not modified."
+(defun %put-attributes (provider existing attributes &optional defaults)
+  "Replace known keys even at capacity. Append new keys up to the count limit."
   (let ((limit (%provider-limit provider #'tracer-provider-attribute-count-limit))
-        (out (copy-list existing)))
-    (loop for (k v) on (%clean-attributes provider attributes) by #'cddr
-          for cell = (loop for tail on out by #'cddr
-                           when (equal (first tail) k) return tail)
-          do (cond (cell (setf (second cell) v))
-                   ((or (null limit) (< (floor (length out) 2) limit))
-                    (setf out (nconc out (list k v))))))
-    out))
+        (clean (%clean-attributes provider (%with-attribute-defaults attributes defaults))))
+    (unless clean
+      (return-from %put-attributes (copy-list existing)))
+    (when (and (null existing) (null (cddr clean)))
+      (return-from %put-attributes (and (or (null limit) (plusp limit)) clean)))
+    ;; Only link cells from our private copy and the fresh %CLEAN-ATTRIBUTES list.
+    (let* ((index (make-hash-table :test #'equal))
+           (head (cons nil (copy-list existing)))
+           (tail head)
+           (count 0))
+      (loop for cell on (cdr head) by #'cddr
+            unless (gethash (car cell) index)
+              do (setf (gethash (car cell) index) cell)
+            do (setf tail (cdr cell))
+               (incf count))
+      (loop for cell on clean by #'cddr
+            for key = (car cell)
+            for known = (gethash key index)
+            do (cond (known (setf (second known) (second cell)))
+                     ((or (null limit) (< count limit))
+                      (setf (gethash key index) cell
+                            (cdr tail) cell
+                            tail (cdr cell))
+                      (incf count))))
+      (setf (cdr tail) nil)
+      (cdr head))))
 
 (defgeneric start-span (backend name &key parent attributes kind)
   (:documentation "Start a span named NAME. PARENT is a span, NIL (use *CURRENT-SPAN*),
@@ -196,7 +279,8 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
                               (t *current-trace-id*))
                   :parent-id (and p (telemetry-span-id p))
                   :kind kind
-                  :attributes (%put-attributes backend nil attributes))))
+                  :attributes (%put-attributes backend nil attributes
+                                               (car *telemetry-attributes*)))))
       span))
   (:method ((backend null) name &key parent attributes kind)
     (start-span (%ensure-backend) name :parent parent :attributes attributes
@@ -356,7 +440,8 @@ up-down-counter accepts signed values. No in-process aggregation.")
   (:method ((instrument telemetry-instrument) value &key attributes)
     (let* ((provider (or (telemetry-instrument-provider instrument)
                          (current-tracer-provider)))
-           (attrs (%put-attributes provider nil attributes)))
+           (attrs (%put-attributes provider nil attributes
+                                   (cdr *telemetry-attributes*))))
       (record-instrument provider instrument value :attributes attrs))))
 
 (defgeneric record-metric (backend name value &key attributes unit)

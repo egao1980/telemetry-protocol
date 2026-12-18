@@ -1,6 +1,6 @@
 (in-package #:telemetry-protocol)
 
-;;; OTel GenAI semantic-convention keys (string names on the wire).
+;;; OTel semantic-convention keys (string names on the wire).
 ;;; Libs set these as attribute keys; backends may remap.
 
 (defparameter +gen-ai-operation-name+ "gen_ai.operation.name")
@@ -11,6 +11,15 @@
 (defparameter +gen-ai-usage-output-tokens+ "gen_ai.usage.output_tokens")
 (defparameter +gen-ai-tool-name+ "gen_ai.tool.name")
 (defparameter +gen-ai-agent-name+ "gen_ai.agent.name")
+
+(defparameter +user-id+ "user.id")
+(defparameter +session-id+ "session.id")
+(defparameter +gen-ai-conversation-id+ "gen_ai.conversation.id")
+(defparameter +gen-ai-provider-name+ "gen_ai.provider.name")
+(defparameter +gen-ai-response-finish-reasons+ "gen_ai.response.finish_reasons")
+(defparameter +error-type+ "error.type")
+(defparameter +gen-ai-usage-cache-read-input-tokens+ "gen_ai.usage.cache_read.input_tokens")
+(defparameter +gen-ai-usage-cache-creation-input-tokens+ "gen_ai.usage.cache_creation.input_tokens")
 
 (defun telemetry-unix-nano ()
   "Unix time in nanoseconds, from one reading of DATETIME-PROTOCOL:NOW
