@@ -1,10 +1,9 @@
 (defsystem "telemetry-protocol"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("secrets-protocol"
-               (:version "concurrency-protocol" "0.1.0")
+  :depends-on ((:version "concurrency-protocol" "0.1.0")
                (:version "datetime-protocol" "0.7.1"))
   :serial t
   :pathname "src"
