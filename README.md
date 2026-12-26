@@ -22,7 +22,7 @@ Libs call `with-span` unconditionally. Default backend is a no-op.
 
 Correlate logs: put `trace-id` / `span-id` in `log-protocol:with-context` (`current-trace-id` / `current-span-id`). Do **not** emit spans through `log-protocol`.
 
-Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come from `secrets-protocol` when `*secrets-backend*` is set (e.g. `crypto-backend-ironclad`), else from one locked random state seeded from OS entropy once per image (safe from any thread).
+Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come from one locked random state seeded from OS entropy once per image (safe from any thread): unique, not secret. A span opens no device, so it costs a few microseconds.
 
 Redaction: bind `*redaction-policy*` (or set a provider's `tracer-provider-redaction-policy`) to `(make-default-redaction-policy)`. Every stored attribute goes through it: `start-span` / `with-span`, `end-span`, `set-span-attribute`, `add-span-event`, `record`. Keys match case-insensitively with camelCase split (`apiKey`, `accessToken`, `Set-Cookie`); defaults are in `*default-redaction-patterns*`.
 

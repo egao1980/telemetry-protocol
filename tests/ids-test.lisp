@@ -31,25 +31,21 @@
                (telemetry-span-trace-id (make-telemetry-span :name "b")))))
       (ok (string/= a b)))))
 
-;;; A secrets backend, when set, is the source. All-zero output is retried.
+;;; Ids come from the image's own state (#26).
 
-(defclass scripted-secrets (secrets-protocol:secrets-backend)
-  ((chunks :initarg :chunks :accessor scripted-chunks)))
+(defclass counting-secrets (secrets-protocol:secrets-backend)
+  ((draws :initform 0 :accessor secrets-draws)))
 
-(defmethod secrets-protocol:backend-random-bytes ((b scripted-secrets) n)
-  (let ((chunk (or (pop (scripted-chunks b)) (list n 7))))
-    (make-array (first chunk) :element-type '(unsigned-byte 8)
-                              :initial-element (second chunk))))
+(defmethod secrets-protocol:backend-random-bytes ((b counting-secrets) n)
+  (incf (secrets-draws b))
+  (make-array n :element-type '(unsigned-byte 8) :initial-element 7))
 
-(deftest ids-come-from-secrets-backend
-  (let ((secrets-protocol:*secrets-backend*
-          (make-instance 'scripted-secrets
-                         :chunks (list (list 16 0) (list 16 #xab)
-                                       (list 8 #x0c)))))
+(deftest ids-leave-the-secrets-backend-alone
+  ;; One draw there may open the OS random device: 60 us for each id.
+  (let ((secrets-protocol:*secrets-backend* (make-instance 'counting-secrets)))
     (let ((span (make-telemetry-span :name "s")))
-      (ok (equal "abababababababababababababababab"
-                 (telemetry-span-trace-id span)))
-      (ok (equal "0c0c0c0c0c0c0c0c" (telemetry-span-id span))))))
+      (ok (%w3c-id-p (telemetry-span-trace-id span) 32))
+      (ok (zerop (secrets-draws secrets-protocol:*secrets-backend*))))))
 
 ;;; Fresh images must not repeat ids (SBCL seeds *random-state* the same way
 ;;; in every image). One child process; both sides pin *random-state* to the

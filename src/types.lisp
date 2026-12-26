@@ -34,8 +34,8 @@ clocks, so successive calls do not go back (#20)."
                 internal-time-units-per-second)))
 
 (defvar *id-random-state* nil
-  "Fallback state for ids when no secrets backend is set. Seeded from the OS
-entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
+  "State for ids. Seeded from the OS entropy source (MAKE-RANDOM-STATE T) on
+first use in each image.")
 
 (defvar **id-lock** (stack-concurrency:make-lock :name "telemetry ids"))
 
@@ -46,7 +46,7 @@ entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
   "One shared state is not thread-safe: draw under a lock (#13)."
   `(stack-concurrency:with-lock (**id-lock**) ,@body))
 
-(defun %fallback-hex (nbytes)
+(defun %draw-hex (nbytes)
   "2*NBYTES lowercase hex from one locked draw on the shared state."
   (let ((n (%with-id-lock
              (random (ash 1 (* 8 nbytes))
@@ -54,15 +54,10 @@ entropy source (MAKE-RANDOM-STATE T) on first use in each image.")
                          (setf *id-random-state* (make-random-state t)))))))
     (format nil "~(~v,'0x~)" (* 2 nbytes) n)))
 
-(defun %draw-hex (nbytes)
-  (if secrets-protocol:*secrets-backend*
-      (secrets-protocol:token-hex nbytes)
-      (%fallback-hex nbytes)))
-
 (defun %hex-id (nbytes &optional (draw #'%draw-hex))
   "W3C trace-context id: 2*NBYTES lowercase hex, never all zero.
-   Uses secrets-protocol when a backend is set, else a locked state seeded
-   from OS entropy once per image. DRAW is for tests."
+   From a locked state seeded from OS entropy once per image: an id is unique,
+   not secret, and a span must be cheap. DRAW is for tests."
   (loop for id = (funcall draw nbytes)
         unless (every (lambda (c) (char= c #\0)) id)
           return id))
