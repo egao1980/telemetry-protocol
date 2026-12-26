@@ -155,6 +155,10 @@
    #:tracer-provider-event-count-limit
    #:*default-redaction-patterns*
    #:backend-series-limit
-   #:*default-series-limit*))
+   #:*default-series-limit*
+   #:redact-text
+   #:*record-exception-messages*
+   #:+gen-ai-usage-cache-write-input-tokens+
+   #:+gen-ai-usage-reasoning-output-tokens+))
 
 (in-package #:telemetry-protocol)

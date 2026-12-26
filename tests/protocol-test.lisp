@@ -361,3 +361,52 @@
     (let ((text (render-prometheus b)))
       (ok (search "tenant_id=\"sales\"" text))
       (ok (not (search "private" text))))))
+
+;;; #28: text redaction, exception messages, GenAI v0.1.0 names.
+
+(deftest-parametrize redact-text-values
+    ((text expected)
+     ("{\"api_key\": \"sk-1\", \"city\": \"Oslo\"}"
+      "{\"api_key\": \"[REDACTED]\", \"city\": \"Oslo\"}")
+     ("{\"accessToken\":\"a\\\"b\",\"n\":1}"
+      "{\"accessToken\":\"[REDACTED]\",\"n\":1}")
+     ("{\"password\": 1234, \"n\": 1}" "{\"password\": [REDACTED], \"n\": 1}")
+     ("{\"secrets\": [\"a\", \"b]\"], \"n\": 1}"
+      "{\"secrets\": [REDACTED], \"n\": 1}")
+     ("{\\\"token\\\": \\\"abc\\\", \\\"n\\\": 1}"
+      "{\\\"token\\\": \\\"[REDACTED]\\\", \\\"n\\\": 1}")
+     ("password=hunter2&user=bob" "password=[REDACTED]&user=bob")
+     ("Authorization: Digest username=\"bob\", response=\"f00\""
+      "Authorization: [REDACTED]")
+     ("{\"password\": \"never closed" "{\"password\": \"[REDACTED]\"")
+     ("input_tokens: 12, max_tokens=5" "input_tokens: 12, max_tokens=5")
+     ("no secrets here" "no secrets here")
+     ("password" "password")
+     ("" ""))
+  (ok (equal expected (redact-text (make-default-redaction-policy) text))))
+
+(deftest redact-text-keeps-the-next-line
+  (let ((text (format nil "Cookie: a=1; b=2~%Accept: json")))
+    (ok (equal (format nil "Cookie: [REDACTED]~%Accept: json")
+               (redact-text (make-default-redaction-policy) text)))
+    (ok (equal text (redact-text nil text)))))
+
+(deftest exception-message-is-optional
+  (flet ((event-attributes ()
+           (let ((*telemetry-backend* (make-recording-telemetry-backend)))
+             (handler-case (with-span ("s") (error "echo of the prompt"))
+               (error () nil))
+             (telemetry-event-attributes
+              (first (telemetry-span-events
+                      (first (recorded-spans *telemetry-backend*))))))))
+    (ok (equal "echo of the prompt" (%attr (event-attributes) "exception.message")))
+    (let* ((*record-exception-messages* nil)
+           (attributes (event-attributes)))
+      (ok (null (%attr attributes "exception.message")))
+      (ok (equal "SIMPLE-ERROR" (%attr attributes "exception.type"))))))
+
+(deftest gen-ai-usage-names-v0-1-0
+  (ok (equal "gen_ai.usage.cache_write.input_tokens"
+             +gen-ai-usage-cache-write-input-tokens+))
+  (ok (equal "gen_ai.usage.reasoning.output_tokens"
+             +gen-ai-usage-reasoning-output-tokens+)))

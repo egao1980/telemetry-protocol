@@ -21,6 +21,10 @@
 (defparameter +gen-ai-usage-cache-read-input-tokens+ "gen_ai.usage.cache_read.input_tokens")
 (defparameter +gen-ai-usage-cache-creation-input-tokens+ "gen_ai.usage.cache_creation.input_tokens")
 
+(defparameter +gen-ai-usage-cache-write-input-tokens+ "gen_ai.usage.cache_write.input_tokens"
+  "Name since the GenAI conventions v0.1.0; it replaces cache_creation.")
+(defparameter +gen-ai-usage-reasoning-output-tokens+ "gen_ai.usage.reasoning.output_tokens")
+
 (defun telemetry-unix-nano ()
   "Unix time in nanoseconds, from one reading of DATETIME-PROTOCOL:NOW
 (*CLOCK*; sub-second on SBCL, whole seconds elsewhere). Never mixes two
