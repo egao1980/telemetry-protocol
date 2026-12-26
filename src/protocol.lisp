@@ -215,6 +215,112 @@ letter or digit: apiKey → api-Key."
           unless (%secret-attribute-key-p k (redaction-policy-patterns policy))
             collect k and collect v)))
 
+;;; Redaction inside text (#28): the value after a secret key. When the end of
+;;; a value is unclear, more is removed rather than less.
+
+(defun %text-key-char-p (char)
+  (or (alphanumericp char) (find char "-_.")))
+
+(defun %text-value-start (text key-end)
+  "→ (values START STYLE) of the value that follows the key ending at KEY-END,
+or NIL. STYLE is :JSON (quoted key), :HEADER (key: value) or :ASSIGN (key=value)."
+  (let* ((end (length text))
+         (separator (or (position-if-not (lambda (c) (find c '(#\Space #\Tab #\" #\' #\\)))
+                                         text :start key-end)
+                        end)))
+    (when (and (< separator end) (find (char text separator) ":="))
+      (let ((style (cond ((char= (char text separator) #\=) :assign)
+                         ((find-if (lambda (c) (find c "\"'")) text
+                                   :start key-end :end separator)
+                          :json)
+                         (t :header))))
+        (values (or (position-if-not (lambda (c)
+                                       (or (find c '(#\Space #\Tab))
+                                           (and (eq style :json)
+                                                (find c '(#\Newline #\Return)))))
+                                     text :start (1+ separator))
+                    end)
+                style)))))
+
+(defun %text-quote-end (text open)
+  "End of the string whose opening quote is at OPEN. Backslashes before OPEN
+mean an escaped string; it ends at a quote with no more of them."
+  (flet ((backslashes (pos)
+           (loop for i downfrom (1- pos) to 0
+                 while (char= (char text i) #\\) count t)))
+    (loop with depth = (backslashes open)
+          for pos = (position (char text open) text :start (1+ open))
+            then (position (char text open) text :start (1+ pos))
+          while pos
+          when (<= (backslashes pos) depth)
+            return (1+ pos)
+          finally (return (length text)))))
+
+(defun %text-group-end (text start)
+  "End of the [...] or {...} group at START, strings skipped."
+  (loop with depth = 0
+        with pos = start
+        while (< pos (length text))
+        do (case (char text pos)
+             ((#\[ #\{) (incf depth) (incf pos))
+             ((#\] #\}) (decf depth) (incf pos)
+              (when (zerop depth) (return pos)))
+             (#\" (setf pos (%text-quote-end text pos)))
+             (t (incf pos)))
+        finally (return (length text))))
+
+(defun %text-value-end (text start style)
+  "→ (values END REPLACEMENT) for the value at START."
+  (let* ((quote-pos (position #\\ text :start start :test #'char/=))
+         (char (and (< start (length text)) (char text start)))
+         (quoted (and quote-pos (find (char text quote-pos) "\"'"))))
+    (cond
+      (quoted
+       (let ((mark (subseq text start (1+ quote-pos))))
+         (values (%text-quote-end text quote-pos)
+                 (concatenate 'string mark "[REDACTED]" mark))))
+      ((and char (find char "[{"))
+       (values (%text-group-end text start) "[REDACTED]"))
+      (t
+       (let ((delimiters (ecase style
+                           (:json '(#\, #\} #\] #\Newline #\Return))
+                           (:assign '(#\, #\& #\; #\} #\] #\) #\Newline #\Return))
+                           (:header '(#\Newline #\Return)))))
+         (values (or (position-if (lambda (c) (member c delimiters)) text :start start)
+                     (length text))
+                 "[REDACTED]"))))))
+
+(defgeneric redact-text (policy text)
+  (:documentation "TEXT with the values of secret keys replaced by [REDACTED]:
+JSON members, key=value and \"Key: value\" lines, by the key patterns of POLICY
+(as REDACT-ATTRIBUTES). NIL policy is identity. A secret with no key next to it
+is not found.")
+  (:method ((policy null) text)
+    text)
+  (:method ((policy redaction-policy) text)
+    (check-type text string)
+    (let ((patterns (redaction-policy-patterns policy))
+          (pos 0))
+      (with-output-to-string (out)
+        (loop
+          (let* ((key (position-if #'%text-key-char-p text :start pos))
+                 (key-end (and key (or (position-if-not #'%text-key-char-p text :start key)
+                                       (length text)))))
+            (unless key
+              (write-string text out :start pos)
+              (return))
+            (write-string text out :start pos :end key-end)
+            (setf pos key-end)
+            (multiple-value-bind (start style) (%text-value-start text key-end)
+              (when (and start
+                         (< start (length text))
+                         (%secret-attribute-key-p (subseq text key key-end) patterns))
+                (multiple-value-bind (end replacement) (%text-value-end text start style)
+                  (when (< start end)
+                    (write-string text out :start key-end :end start)
+                    (write-string replacement out)
+                    (setf pos end)))))))))))
+
 ;;; Limits (#21) and the one path every stored attribute takes (#19).
 
 (defun %provider-limit (provider reader)
@@ -345,16 +451,23 @@ or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
   (:method ((backend null) span key value)
     (set-span-attribute (%ensure-backend) span key value)))
 
+(defvar *record-exception-messages* t
+  "NIL: RECORD-SPAN-EXCEPTION (and WITH-SPAN) store exception.type only. An
+error message can carry user content, e.g. a provider error that echoes the
+prompt (#28).")
+
 (defgeneric record-span-exception (backend span condition &key)
-  (:documentation "Mark SPAN :error and record CONDITION as an event.")
+  (:documentation "Mark SPAN :error and record CONDITION as an event. The
+message is left out when *RECORD-EXCEPTION-MESSAGES* is NIL.")
   (:method ((backend telemetry-backend) span condition &key)
     (when span
       (setf (telemetry-span-status span) :error)
       (add-span-event backend span "exception"
-                      :attributes (list "exception.type"
-                                        (string (type-of condition))
-                                        "exception.message"
-                                        (princ-to-string condition))))
+                      :attributes (list* "exception.type"
+                                         (string (type-of condition))
+                                         (and *record-exception-messages*
+                                              (list "exception.message"
+                                                    (princ-to-string condition))))))
     span)
   (:method ((backend null) span condition &key)
     (record-span-exception (%ensure-backend) span condition)))

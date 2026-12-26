@@ -26,6 +26,10 @@ Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come 
 
 Redaction: bind `*redaction-policy*` (or set a provider's `tracer-provider-redaction-policy`) to `(make-default-redaction-policy)`. Every stored attribute goes through it: `start-span` / `with-span`, `end-span`, `set-span-attribute`, `add-span-event`, `record`. Keys match case-insensitively with camelCase split (`apiKey`, `accessToken`, `Set-Cookie`); defaults are in `*default-redaction-patterns*`.
 
+`(redact-text policy string)` (0.6.0) does the same inside a string: the values of secret keys in JSON members, `key=value` pairs and `Key: value` lines become `[REDACTED]`. A secret with no key next to it is not found. NIL policy returns the string as is.
+
+An error message can carry user content, such as a provider error that echoes the prompt. Bind `*record-exception-messages*` to NIL (0.6.0, default T) and `with-span` / `record-span-exception` store `exception.type` only.
+
 Limits (OTel SDK defaults), set per provider with initargs:
 
 | Initarg / accessor | Default | Effect |
@@ -39,7 +43,7 @@ Prometheus labels: a histogram attribute `le` is exported as `exported_le`; empt
 
 Span and event times come from `datetime-protocol:now` (`*clock*`), one reading per timestamp.
 
-Attribute names follow [OTel GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.*` constants exported). Spans carry `start-unix-ns` / `end-unix-ns` for exporters. `flush-telemetry` is a no-op on noop/recording.
+Attribute names follow [OTel GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.*` constants exported). The conventions now live in [semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai); v0.1.0 renamed `cache_creation` to `cache_write`: use `+gen-ai-usage-cache-write-input-tokens+` (0.6.0). `+gen-ai-usage-cache-creation-input-tokens+` has the old name and stays for one release. Spans carry `start-unix-ns` / `end-unix-ns` for exporters. `flush-telemetry` is a no-op on noop/recording.
 
 ## Scoped attributes
 
