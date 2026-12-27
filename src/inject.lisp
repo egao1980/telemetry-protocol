@@ -28,16 +28,17 @@ a space.")
   (destructuring-bind (key value &rest properties) entry
     (unless (%token-p key)
       (error 'telemetry-error :message (format nil "not a baggage key: ~s" key)))
-    (when (redact-attributes policy (list key value))
-      (format nil "~a=~a~{;~a~}" key
-              (encoding-protocol:percent-encode
-               (redact-text policy (if (stringp value) value (princ-to-string value)))
-               :safe *baggage-safe*)
-              (loop for property in properties
-                    collect (or (%baggage-property property)
-                                (error 'telemetry-error
-                                       :message (format nil "not a baggage property: ~s"
-                                                        property))))))))
+    (let ((clean (redact-attributes policy (list key (if (stringp value)
+                                                         value
+                                                         (princ-to-string value))))))
+      (when clean
+        (format nil "~a=~a~{;~a~}" key
+                (encoding-protocol:percent-encode (second clean) :safe *baggage-safe*)
+                (loop for property in properties
+                      collect (or (%baggage-property property)
+                                  (error 'telemetry-error
+                                         :message (format nil "not a baggage property: ~s"
+                                                          property)))))))))
 
 (defun %baggage-header (items)
   "The baggage header for ITEMS, whole members only up to the limits, or NIL."

@@ -1,11 +1,12 @@
 (defsystem "telemetry-protocol"
-  :version "0.8.0"
+  :version "0.9.0"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "concurrency-protocol" "0.1.0")
                (:version "datetime-protocol" "0.7.1")
-               (:version "encoding-protocol" "0.26.0"))
+               (:version "encoding-protocol" "0.26.0")
+               (:version "redaction-protocol" "0.1.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -13,7 +14,6 @@
                (:file "types")
                (:file "trace-context")
                (:file "protocol")
-               (:file "redact-text")
                (:file "inject")
                (:file "recording")
                (:file "prometheus")

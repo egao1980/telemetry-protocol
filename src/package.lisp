@@ -164,12 +164,11 @@
    #:tracer-provider-attribute-count-limit
    #:tracer-provider-attribute-value-length-limit
    #:tracer-provider-event-count-limit
-   #:*default-redaction-patterns*
    #:backend-series-limit
    #:*default-series-limit*
-   #:redact-text
    #:*record-exception-messages*
    #:+gen-ai-usage-cache-write-input-tokens+
-   #:+gen-ai-usage-reasoning-output-tokens+))
+   #:+gen-ai-usage-reasoning-output-tokens+
+   #:redact-text))
 
 (in-package #:telemetry-protocol)

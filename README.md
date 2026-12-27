@@ -24,13 +24,15 @@ Correlate logs: put `trace-id` / `span-id` in `log-protocol:with-context` (`curr
 
 Trace and span ids are W3C trace-context ids (32 / 16 lowercase hex). They come from one locked random state seeded from OS entropy once per image (safe from any thread): unique, not secret. A span opens no device, so it costs a few microseconds.
 
-Redaction: bind `*redaction-policy*` (or set a provider's `tracer-provider-redaction-policy`) to `(make-default-redaction-policy)`. Every stored attribute goes through it: `start-span` / `with-span`, `end-span`, `set-span-attribute`, `add-span-event`, `record`. Keys match case-insensitively with camelCase split (`apiKey`, `accessToken`, `Set-Cookie`); defaults are in `*default-redaction-patterns*`.
+Redaction: bind `*redaction-policy*` (or set a provider's `tracer-provider-redaction-policy`) to `(make-default-redaction-policy)`. Every stored attribute goes through it: `start-span` / `with-span`, `end-span`, `set-span-attribute`, `add-span-event`, `record`.
 
-`(redact-text policy string)` does the same inside a string: the values of secret keys in JSON members, `key=value` pairs and `Key: value` lines become `[REDACTED]`, on later lines too (YAML blocks, folded headers, PEM). So does the password in `scheme://user:password@host`. `record-span-exception` passes the message through it. When the end of a value is in doubt, more is redacted: `password=a,b` to the end of the line, for example. NIL policy returns the string as is.
+- An attribute with a secret key (`apiKey`, `Set-Cookie`, `refresh_tokens` with strings in it) is left out.
+- Secrets inside the strings of the others become `[REDACTED]` (0.9.0): `url.full` with a password, a command line with `--password p1`.
+- `record-span-exception` passes the message through it too.
 
-Not found: a secret with no `key:` or `key=` before it (`--password p1`, `:password "p1"`, `<password>p1</password>`), and plural `tokens` keys, which are counts.
+The rules are [redaction-protocol](https://github.com/egao1980/redaction-protocol)'s: its README says what is found and what is not. `make-default-redaction-policy :patterns` takes your own key patterns. For more, subclass `redaction-policy` and add a method to `redact-text (policy text)`.
 
-0.7.0 redacts more than 0.6.0: `apikey`, `accesstoken`, `passphrase`, `private_key`, and the cases above.
+0.9.0: `*default-redaction-patterns*` is now `redaction-protocol:*secret-key-patterns*`.
 
 An error message can carry user content, such as a provider error that echoes the prompt. Bind `*record-exception-messages*` to NIL (0.6.0, default T) and `with-span` / `record-span-exception` store `exception.type` only.
 
