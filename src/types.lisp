@@ -71,6 +71,9 @@ first use in each image.")
    (trace-id :initarg :trace-id :accessor telemetry-span-trace-id)
    (span-id :initarg :span-id :accessor telemetry-span-id)
    (parent-id :initarg :parent-id :accessor telemetry-span-parent-id :initform nil)
+   (context :accessor telemetry-span-context :initform nil
+            :documentation "The TRACE-CONTEXT that INJECT-TRACE-CONTEXT sends for
+this span, or NIL.")
    (kind :initarg :kind :accessor telemetry-span-kind :initform :internal)
    (attributes :initarg :attributes :accessor telemetry-span-attributes
                :initform nil)

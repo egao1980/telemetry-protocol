@@ -77,6 +77,30 @@ the other telemetry specials. Treat its value as opaque. Its default is nil.
 Malformed binding lists signal a macro expansion error. Existing conditions
 and restarts are unchanged.
 
+## Across processes: W3C trace context
+
+```lisp
+;; the sender: headers for a request made inside a span
+(stack-telemetry:inject-trace-context)
+;; => (("traceparent" . "00-4bf92f35...-00f067aa...-01"))
+
+;; the receiver
+(multiple-value-bind (context baggage) (stack-telemetry:extract-trace-context headers)
+  (stack-telemetry:with-span ("GET /" :kind :server :parent context)
+    ...))
+```
+
+- `extract-trace-context` takes an alist or a hash table, names in any case. The environment variables `TRACEPARENT`, `TRACESTATE` and `BAGGAGE` work as an alist too. Malformed headers are ignored: the context is NIL, and `with-span` starts a new trace.
+- `tracestate` and the sampled and random flags go on to the children unchanged.
+- Nothing is sent unless you call `inject-trace-context`. For a host outside your control, decide whether it should see your trace ids.
+- **Baggage can be private and receivers pass it on, so it is never sent by itself.** Name what to send: `(inject-trace-context :baggage '("tenant.id"))` sends that `with-telemetry-attributes` value. An entry `("key" "value" "property")` works too, and so does what `extract-trace-context` returned, to pass baggage on.
+- Secret keys (`api_key`, `token`, ...) are left out of baggage and secrets inside values are redacted, with the default policy when none is set.
+- Received baggage is what the sender claims. It is returned as a second value and used for nothing.
+- Limits: 64 baggage members and 8192 octets in both directions, whole members only; 32 `tracestate` members.
+- A backend that keeps no spans (`records-spans-p` is NIL: noop, aggregating) sends the context it received, or nothing. Its own span ids would point to spans that nobody has.
+
+Tested with the cases of the [W3C test suite](https://github.com/w3c/trace-context/tree/main/test).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

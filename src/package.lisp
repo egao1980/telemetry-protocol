@@ -105,6 +105,17 @@
    #:use-recording-telemetry
    #:use-noop-telemetry
    #:instrument-gen-ai-span
+   #:records-spans-p
+   #:telemetry-span-context
+   #:trace-context
+   #:trace-context-p
+   #:trace-context-trace-id
+   #:trace-context-span-id
+   #:trace-context-flags
+   #:trace-context-state
+   #:trace-context-sampled-p
+   #:extract-trace-context
+   #:inject-trace-context
 
    #:invalid-metric-value
    #:invalid-metric-value-instrument
