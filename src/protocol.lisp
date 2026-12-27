@@ -125,10 +125,11 @@ Untagged user, session and conversation IDs default to spans only."
 
 (defun %parent-span (parent)
   (cond
-    ((telemetry-span-p parent) parent)
+    ((or (telemetry-span-p parent) (trace-context-p parent)) parent)
     ((eq parent :none) nil)
     ((null parent) *current-span*)
-    (t (error 'telemetry-error :message (format nil "not a span: ~s" parent)))))
+    (t (error 'telemetry-error
+              :message (format nil "not a span or trace context: ~s" parent)))))
 
 ;;; Redaction — same key set journal / logs / spans share (A6/A7).
 
@@ -271,26 +272,52 @@ value length limit."
       (setf (cdr tail) nil)
       (cdr head))))
 
+(defgeneric records-spans-p (backend)
+  (:documentation "Does BACKEND keep spans? Where it does not, no trace header names
+its spans: the receiver's parent would be a span that nobody has. The context that
+came in goes on as it is.")
+  (:method ((backend telemetry-backend)) t)
+  (:method ((backend noop-telemetry-backend)) nil))
+
+(defun %span-context (backend span parent)
+  "The TRACE-CONTEXT to send for SPAN, a child of the context PARENT or NIL."
+  (cond ((not (records-spans-p backend)) parent)
+        (parent (make-instance 'trace-context
+                               :trace-id (telemetry-span-trace-id span)
+                               :span-id (telemetry-span-id span)
+                               :flags (trace-context-flags parent)
+                               :state (trace-context-state parent)))
+        (t (make-instance 'trace-context
+                          :trace-id (telemetry-span-trace-id span)
+                          :span-id (telemetry-span-id span)))))
+
 (defgeneric start-span (backend name &key parent attributes kind)
-  (:documentation "Start a span named NAME. PARENT is a span, NIL (use *CURRENT-SPAN*),
-or :NONE (root). KIND is :internal :client :server. → TELEMETRY-SPAN.")
+  (:documentation "Start a span named NAME. PARENT is a span, a TRACE-CONTEXT from
+EXTRACT-TRACE-CONTEXT, NIL (use *CURRENT-SPAN*), or :NONE (root). KIND is :internal
+:client :server. → TELEMETRY-SPAN.")
   (:method ((backend telemetry-backend) name &key parent attributes (kind :internal))
     (let* ((explicit-none (eq parent :none))
            (p (%parent-span parent))
+           (remote (trace-context-p p))
            (span (make-telemetry-span
                   :name (if (stringp name) name (string name))
                   :trace-id (cond
+                              (remote (trace-context-trace-id p))
                               (p (telemetry-span-trace-id p))
                               (explicit-none nil)
                               (t *current-trace-id*))
-                  :parent-id (and p (telemetry-span-id p))
+                  :parent-id (cond (remote (trace-context-span-id p))
+                                   (p (telemetry-span-id p)))
                   :kind kind
                   :attributes (%put-attributes backend nil attributes
                                                (car *telemetry-attributes*)))))
+      (setf (telemetry-span-context span)
+            (%span-context backend span
+                           (if remote p (and p (telemetry-span-context p)))))
       span))
   (:method ((backend null) name &key parent attributes kind)
     (start-span (%ensure-backend) name :parent parent :attributes attributes
-                :kind (or kind :internal))))
+                                       :kind (or kind :internal))))
 
 (defgeneric end-span (backend span &key status attributes)
   (:documentation "Finish SPAN. STATUS is :ok :error :unset.")

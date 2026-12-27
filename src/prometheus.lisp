@@ -148,6 +148,9 @@ series (#21). Source for RENDER-PROMETHEUS."))
 per instrument (NIL: no limit)."
   (make-instance 'aggregating-telemetry-backend :series-limit series-limit))
 
+(defmethod records-spans-p ((backend aggregating-telemetry-backend))
+  nil)
+
 (defun use-aggregating-telemetry (&key (series-limit *default-series-limit*))
   "Install a fresh AGGREGATING-TELEMETRY-BACKEND as *TELEMETRY-BACKEND*."
   (setf *telemetry-backend* (make-aggregating-telemetry-backend
