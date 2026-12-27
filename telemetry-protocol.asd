@@ -1,5 +1,5 @@
 (defsystem "telemetry-protocol"
-  :version "0.6.0"
+  :version "0.7.0"
   :description "CLOS telemetry protocol (traces/spans + metrics instruments) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -11,6 +11,7 @@
                (:file "conditions")
                (:file "types")
                (:file "protocol")
+               (:file "redact-text")
                (:file "recording")
                (:file "prometheus")
                (:file "sbcl-gc" :if-feature :sbcl))

@@ -133,10 +133,11 @@ Untagged user, session and conversation IDs default to spans only."
 ;;; Redaction — same key set journal / logs / spans share (A6/A7).
 
 (defparameter *default-redaction-patterns*
-  '("password" "passwd" "secret" "authorization" "api-key" "token"
-    "cookie" "set-cookie" "credential")
+  '("password" "passwd" "passphrase" "secret" "authorization" "api-key" "private-key"
+    "token" "cookie" "set-cookie" "credential")
   "Key patterns of MAKE-DEFAULT-REDACTION-POLICY. Matched on lower-case keys
-with camelCase split at word starts: apiKey, accessToken, Set-Cookie.")
+with camelCase split at word starts: apiKey, accessToken, Set-Cookie. A pattern
+of two words also matches them written as one: apikey, APIKEY.")
 
 (defclass redaction-policy ()
   ((patterns :initarg :patterns
@@ -180,31 +181,33 @@ letter or digit: apiKey → api-Key."
 (defun %key-segments (key)
   (let ((s (%normal-key key)))
     (loop for start = 0 then (1+ pos)
-          for pos = (position-if (lambda (c) (member c '(#\. #\- #\_)))
-                                 s :start start)
+          for pos = (position-if (lambda (c) (find c ".-_ ")) s :start start)
           collect (subseq s start (or pos (length s)))
           while pos)))
 
 (defun %secret-attribute-key-p (key patterns)
   "Match password/secret/authorization/api-key/token without eating input_tokens."
   (let* ((raw (%normal-key key))
-         (dashed (substitute #\- #\_ raw))
+         (dashed (substitute-if #\- (lambda (c) (find c "_ ")) raw))
+         (joined (remove-if (lambda (c) (find c ".-_ ")) raw))
          (segments (%key-segments key)))
-    (some (lambda (pattern)
-            (let ((p (string-downcase (substitute #\- #\_ pattern))))
-              (cond
-                ((string= p "token")
-                 (or (string= dashed "token")
-                     (member "token" segments :test #'string=)))
-                ((string= p "api-key")
-                 (or (search "api-key" dashed)
-                     (and (member "api" segments :test #'string=)
-                          (member "key" segments :test #'string=))))
-                (t
-                 (or (string= dashed p)
-                     (search p dashed)
-                     (member p segments :test #'string=))))))
-          patterns)))
+    (flet ((token-p (segment)
+             ;; accesstoken too. No plural: input_tokens is a count
+             (let ((start (- (length segment) (length "token"))))
+               (and (>= start 0) (string= "token" segment :start2 start)))))
+      (some (lambda (pattern)
+              (let ((p (string-downcase (substitute #\- #\_ pattern))))
+                (cond
+                  ((string= p "token")
+                   (some #'token-p segments))
+                  ((string= p "api-key")
+                   (or (search "apikey" joined)
+                       (and (member "api" segments :test #'string=)
+                            (member "key" segments :test #'string=))))
+                  (t
+                   (or (search p dashed)
+                       (and (find #\- p) (search (remove #\- p) joined)))))))
+            patterns))))
 
 (defgeneric redact-attributes (policy attributes)
   (:documentation "PLIST in, PLIST out. NIL policy is identity.")
@@ -217,109 +220,6 @@ letter or digit: apiKey → api-Key."
 
 ;;; Redaction inside text (#28): the value after a secret key. When the end of
 ;;; a value is unclear, more is removed rather than less.
-
-(defun %text-key-char-p (char)
-  (or (alphanumericp char) (find char "-_.")))
-
-(defun %text-value-start (text key-end)
-  "→ (values START STYLE) of the value that follows the key ending at KEY-END,
-or NIL. STYLE is :JSON (quoted key), :HEADER (key: value) or :ASSIGN (key=value)."
-  (let* ((end (length text))
-         (separator (or (position-if-not (lambda (c) (find c '(#\Space #\Tab #\" #\' #\\)))
-                                         text :start key-end)
-                        end)))
-    (when (and (< separator end) (find (char text separator) ":="))
-      (let ((style (cond ((char= (char text separator) #\=) :assign)
-                         ((find-if (lambda (c) (find c "\"'")) text
-                                   :start key-end :end separator)
-                          :json)
-                         (t :header))))
-        (values (or (position-if-not (lambda (c)
-                                       (or (find c '(#\Space #\Tab))
-                                           (and (eq style :json)
-                                                (find c '(#\Newline #\Return)))))
-                                     text :start (1+ separator))
-                    end)
-                style)))))
-
-(defun %text-quote-end (text open)
-  "End of the string whose opening quote is at OPEN. Backslashes before OPEN
-mean an escaped string; it ends at a quote with no more of them."
-  (flet ((backslashes (pos)
-           (loop for i downfrom (1- pos) to 0
-                 while (char= (char text i) #\\) count t)))
-    (loop with depth = (backslashes open)
-          for pos = (position (char text open) text :start (1+ open))
-            then (position (char text open) text :start (1+ pos))
-          while pos
-          when (<= (backslashes pos) depth)
-            return (1+ pos)
-          finally (return (length text)))))
-
-(defun %text-group-end (text start)
-  "End of the [...] or {...} group at START, strings skipped."
-  (loop with depth = 0
-        with pos = start
-        while (< pos (length text))
-        do (case (char text pos)
-             ((#\[ #\{) (incf depth) (incf pos))
-             ((#\] #\}) (decf depth) (incf pos)
-              (when (zerop depth) (return pos)))
-             (#\" (setf pos (%text-quote-end text pos)))
-             (t (incf pos)))
-        finally (return (length text))))
-
-(defun %text-value-end (text start style)
-  "→ (values END REPLACEMENT) for the value at START."
-  (let* ((quote-pos (position #\\ text :start start :test #'char/=))
-         (char (and (< start (length text)) (char text start)))
-         (quoted (and quote-pos (find (char text quote-pos) "\"'"))))
-    (cond
-      (quoted
-       (let ((mark (subseq text start (1+ quote-pos))))
-         (values (%text-quote-end text quote-pos)
-                 (concatenate 'string mark "[REDACTED]" mark))))
-      ((and char (find char "[{"))
-       (values (%text-group-end text start) "[REDACTED]"))
-      (t
-       (let ((delimiters (ecase style
-                           (:json '(#\, #\} #\] #\Newline #\Return))
-                           (:assign '(#\, #\& #\; #\} #\] #\) #\Newline #\Return))
-                           (:header '(#\Newline #\Return)))))
-         (values (or (position-if (lambda (c) (member c delimiters)) text :start start)
-                     (length text))
-                 "[REDACTED]"))))))
-
-(defgeneric redact-text (policy text)
-  (:documentation "TEXT with the values of secret keys replaced by [REDACTED]:
-JSON members, key=value and \"Key: value\" lines, by the key patterns of POLICY
-(as REDACT-ATTRIBUTES). NIL policy is identity. A secret with no key next to it
-is not found.")
-  (:method ((policy null) text)
-    text)
-  (:method ((policy redaction-policy) text)
-    (check-type text string)
-    (let ((patterns (redaction-policy-patterns policy))
-          (pos 0))
-      (with-output-to-string (out)
-        (loop
-          (let* ((key (position-if #'%text-key-char-p text :start pos))
-                 (key-end (and key (or (position-if-not #'%text-key-char-p text :start key)
-                                       (length text)))))
-            (unless key
-              (write-string text out :start pos)
-              (return))
-            (write-string text out :start pos :end key-end)
-            (setf pos key-end)
-            (multiple-value-bind (start style) (%text-value-start text key-end)
-              (when (and start
-                         (< start (length text))
-                         (%secret-attribute-key-p (subseq text key key-end) patterns))
-                (multiple-value-bind (end replacement) (%text-value-end text start style)
-                  (when (< start end)
-                    (write-string text out :start key-end :end start)
-                    (write-string replacement out)
-                    (setf pos end)))))))))))
 
 ;;; Limits (#21) and the one path every stored attribute takes (#19).
 
@@ -458,7 +358,8 @@ prompt (#28).")
 
 (defgeneric record-span-exception (backend span condition &key)
   (:documentation "Mark SPAN :error and record CONDITION as an event. The
-message is left out when *RECORD-EXCEPTION-MESSAGES* is NIL.")
+message goes through REDACT-TEXT with the redaction policy in force, and is left
+out when *RECORD-EXCEPTION-MESSAGES* is NIL.")
   (:method ((backend telemetry-backend) span condition &key)
     (when span
       (setf (telemetry-span-status span) :error)
@@ -467,7 +368,9 @@ message is left out when *RECORD-EXCEPTION-MESSAGES* is NIL.")
                                          (string (type-of condition))
                                          (and *record-exception-messages*
                                               (list "exception.message"
-                                                    (princ-to-string condition))))))
+                                                    (redact-text
+                                                     (%effective-redaction-policy backend)
+                                                     (princ-to-string condition)))))))
     span)
   (:method ((backend null) span condition &key)
     (record-span-exception (%ensure-backend) span condition)))
