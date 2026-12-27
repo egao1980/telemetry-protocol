@@ -391,6 +391,151 @@
                (redact-text (make-default-redaction-policy) text)))
     (ok (equal text (redact-text nil text)))))
 
+(defun %lines (&rest lines)
+  (format nil "~{~a~^~%~}" lines))
+
+(defun %redacted (&rest lines)
+  (redact-text (make-default-redaction-policy) (apply #'%lines lines)))
+
+(deftest redaction-joined-keys
+  (let ((policy (make-default-redaction-policy)))
+    (dolist (key '("apikey" "APIKEY" "APIKey" "x-apikey" "OPENAI_APIKEY" "accesstoken"
+                   "AUTHTOKEN" "privatekey" "private_key" "passphrase" "api key"))
+      (testing key
+        (ok (null (redact-attributes policy (list key "v"))))
+        (ok (equal (format nil "~a=[REDACTED]" key)
+                   (redact-text policy (format nil "~a=v1" key))))))
+    (dolist (key '("inputtokens" "max_tokens" "key" "tokenizer" "monkey"))
+      (testing key
+        (ok (redact-attributes policy (list key "v")))))))
+
+(deftest-parametrize redact-text-keys
+    ((text expected)
+     ("API key: sk-1" "API key: [REDACTED]")
+     ("{\"api key\": \"k\", \"n\": 1}" "{\"api key\": \"[REDACTED]\", \"n\": 1}")
+     ("{\"password (old)\": \"k\"}" "{\"password (old)\": \"[REDACTED]\"}")
+     ("{\"p\\u0061ssword\": \"k\"}" "{\"p\\u0061ssword\": \"[REDACTED]\"}")
+     ("{\"gr\\u00f6sse\": \"k\"}" "{\"gr\\u00f6sse\": \"k\"}")
+     ("?api%5Fkey=k1&n=2" "?api%5Fkey=[REDACTED]&n=2")
+     ("user[password]=k1&user[name]=bob" "user[password]=[REDACTED]&user[name]=bob")
+     ("env['password'] = 'k'" "env['password'] = '[REDACTED]'")
+     (":password => \"k\", :n => 1" ":password => \"[REDACTED]\", :n => 1")
+     ("**Password**: k" "**Password**: [REDACTED]")
+     ("the key: value" "the key: value"))
+  (ok (equal expected (redact-text (make-default-redaction-policy) text))))
+
+(deftest-parametrize redact-text-value-ends
+    ((text expected)
+     ;; an even number of backslashes does not escape the quote
+     ("{\"password\":\"a\\\\\",\"n\":1}" "{\"password\":\"[REDACTED]\",\"n\":1}")
+     ("{\"password\":\"a\\\\\\\"b\",\"n\":1}" "{\"password\":\"[REDACTED]\",\"n\":1}")
+     ;; the same inside a string: \\\\\" ends it, \\\" does not
+     ("{\\\"token\\\":\\\"a\\\\\\\\\\\",\\\"n\\\":1}"
+      "{\\\"token\\\":\\\"[REDACTED]\\\",\\\"n\\\":1}")
+     ("{\\\"token\\\":\\\"a\\\\\\\"b\\\",\\\"n\\\":1}"
+      "{\\\"token\\\":\\\"[REDACTED]\\\",\\\"n\\\":1}")
+     ;; doubled quotes
+     ("password: 'it''s k'" "password: '[REDACTED]'")
+     ;; more after the closing quote or bracket
+     ("password='it'\\''s k'" "password=[REDACTED]")
+     ("password=\"a\"bc" "password=[REDACTED]")
+     ("password=[a]bc" "password=[REDACTED]")
+     ("Cookie: \"a\"; b=k" "Cookie: [REDACTED]")
+     ;; a delimiter ends the value only before another key or the end
+     ("password=a,b&c;d" "password=[REDACTED]")
+     ("password=a,b, user=bob" "password=[REDACTED], user=bob")
+     ("password=a&b&user=bob" "password=[REDACTED]&user=bob")
+     ("(password=k)" "(password=[REDACTED])")
+     ("\"password\": a,b c" "\"password\": [REDACTED]")
+     ("{\"password\": null}" "{\"password\": [REDACTED]}")
+     ("{'secrets': ['a]', 'b'], 'n': 1}" "{'secrets': [REDACTED], 'n': 1}")
+     ("password=&user=bob" "password=&user=bob"))
+  (let ((policy (make-default-redaction-policy)))
+    (ok (equal expected (redact-text policy text)))
+    (ok (equal expected (redact-text policy (redact-text policy text))) "twice is once")))
+
+(deftest redact-text-values-over-lines
+  (testing "the value on the next line"
+    (ok (equal (%lines "password:" "  [REDACTED]" "user: bob")
+               (%redacted "password:" "  p1" "user: bob")))
+    (ok (equal (%lines "password" "  = [REDACTED]" "user: bob")
+               (%redacted "password" "  = p1" "user: bob"))))
+  (testing "deeper lines belong to the value"
+    (ok (equal (%lines "a:" "  password: [REDACTED]" "  user: bob")
+               (%redacted "a:" "  password: |" "    p1" "" "    p2" "  user: bob")))
+    (ok (equal (%lines "- password: [REDACTED]" "  user: bob")
+               (%redacted "- password: p1" "    p2" "  user: bob")))
+    (ok (equal (%lines "\"password\": [REDACTED]" "\"user\": bob")
+               (%redacted "\"password\": >-" "  p1" "  p2" "\"user\": bob")))
+    (ok (equal (%lines "Authorization: [REDACTED]" "Accept: json")
+               (%redacted "Authorization: Digest username=\"bob\"," " response=\"f00\""
+                          "Accept: json"))))
+  (testing "a list at the column of its key"
+    (ok (equal (%lines "secrets:" "[REDACTED]" "user: bob")
+               (%redacted "secrets:" "- a" "- b" "user: bob"))))
+  (testing "a line that ends in a backslash"
+    (ok (equal (%lines "password=[REDACTED]" "user=bob")
+               (%redacted "password=p1\\" "p2" "user=bob"))))
+  (testing "a PEM block"
+    (ok (equal (%lines "PRIVATE_KEY=[REDACTED]" "user=bob")
+               (%redacted "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----" "MIIB"
+                          "-----END PRIVATE KEY-----" "user=bob")))
+    (ok (equal "private_key: [REDACTED]"
+               (%redacted "private_key: -----BEGIN PRIVATE KEY-----" "MIIB" "cut"))))
+  (testing "a quoted value over lines"
+    (ok (equal (%lines "password=\"[REDACTED]\"" "user=bob")
+               (%redacted "password=\"p1" "p2\"" "user=bob")))))
+
+(deftest-parametrize redact-text-urls
+    ((text expected)
+     ("see postgres://bob:hunter2@db:5432/x?y=1" "see postgres://bob:[REDACTED]@db:5432/x?y=1")
+     ("https://ghp_1@github.com/x" "https://[REDACTED]@github.com/x")
+     ("redis://:k@h, redis://u:k@h" "redis://:[REDACTED]@h, redis://u:[REDACTED]@h")
+     ("amqp://u:a@b@h/" "amqp://u:[REDACTED]@h/")
+     ("amqp://u:a/b#c@h/ amqp://u:a@b/c@h/" "amqp://u:[REDACTED]@h/ amqp://u:[REDACTED]@h/")
+     ("{\"u\":\"http:\\/\\/u:k@h\\/x\"}" "{\"u\":\"http:\\/\\/u:[REDACTED]@h\\/x\"}")
+     ("http://localhost:8080/@vite/client" "http://localhost:8080/@vite/client")
+     ("https://x.org/a?m=bob@x.org" "https://x.org/a?m=bob@x.org")
+     ("http://[::1]:80/@a" "http://[::1]:80/@a")
+     ("https://x.org/?token=k&n=1" "https://x.org/?token=[REDACTED]&n=1"))
+  (ok (equal expected (redact-text (make-default-redaction-policy) text))))
+
+;; every key spelling, separator, value and rest of the text: the parts S1, S2
+;; and S3 of the value never stay
+(deftest redact-text-leaves-no-part-of-a-value
+  (let ((policy (make-default-redaction-policy))
+        (leaks '()))
+    (dolist (key '("password" "\"password\"" "'api_key'" "apikey" "\\\"token\\\"" "x[secret]"
+                   "API key" "  password" "- password"))
+      (dolist (separator '("=" ":" ": " " = " " : " ":~%  " "~%: " "=>" " := "))
+        (dolist (value '("S1" "\"S1\"" "\\\"S1\\\"" "S1,S2" "S1&S2" "S1;S2;S3" "\"S1\"S2"
+                         "'S1'\"S2\"" "'S1''S2'" "\"S1\\\"S2\"" "\"S1\\\\\"" "[S1, S2]"
+                         "{S1}S2" "S1 S2" "S1}S2" "S1 \"S2\"" "'S1 S2" "\"S1\" \"S2\""
+                         "[\"S1\",\"S2\"]" "|~%      S1~%      S2" "S1~%      S2"
+                         "Digest a=\"S1\", b=\"S2\"" "\"\"\"S1\"S2\"\"\"" "https://u:S1@h"
+                         "'S1'\\''S2'"))
+          (dolist (rest '("" ", \"n\": 1}" "&n=1" "~%user: bob" " end"))
+            (let* ((text (concatenate 'string key (format nil separator) (format nil value)
+                                      (format nil rest)))
+                   (redacted (redact-text policy text)))
+              (when (some (lambda (part) (search part redacted)) '("S1" "S2" "S3"))
+                (push (list text redacted) leaks)))))))
+    (ok (null leaks))))
+
+(deftest redact-text-is-linear
+  ;; each of these made a scan start over at every character
+  (let ((policy (make-default-redaction-policy)))
+    (dolist (unit '("," "\\" "\\\"" "password=," "a://b:c/" "password " "\"password\" " "["))
+      (let ((text (with-output-to-string (out)
+                    (write-string "password=" out)
+                    (loop repeat (floor 200000 (length unit)) do (write-string unit out))
+                    (write-string "x" out)))
+            (start (get-internal-real-time)))
+        (redact-text policy text)
+        (redact-text policy (subseq text 9))
+        (ok (< (- (get-internal-real-time) start) (* 10 internal-time-units-per-second))
+            unit)))))
+
 (deftest exception-message-is-optional
   (flet ((event-attributes ()
            (let ((*telemetry-backend* (make-recording-telemetry-backend)))
@@ -404,6 +549,25 @@
            (attributes (event-attributes)))
       (ok (null (%attr attributes "exception.message")))
       (ok (equal "SIMPLE-ERROR" (%attr attributes "exception.type"))))))
+
+(deftest exception-message-is-redacted
+  (flet ((message (backend)
+           (let ((*telemetry-backend* backend))
+             (handler-case (with-span ("s") (error "login failed: password=p1"))
+               (error () nil))
+             (%attr (telemetry-event-attributes
+                     (first (telemetry-span-events (first (recorded-spans backend)))))
+                    "exception.message"))))
+    (ok (equal "login failed: password=p1" (message (make-recording-telemetry-backend)))
+        "no policy")
+    (let ((*redaction-policy* (make-default-redaction-policy)))
+      (ok (equal "login failed: password=[REDACTED]"
+                 (message (make-recording-telemetry-backend)))
+          "the bound policy"))
+    (let ((backend (make-recording-telemetry-backend)))
+      (setf (tracer-provider-redaction-policy backend) (make-default-redaction-policy))
+      (ok (equal "login failed: password=[REDACTED]" (message backend))
+          "the policy of the provider"))))
 
 (deftest gen-ai-usage-names-v0-1-0
   (ok (equal "gen_ai.usage.cache_write.input_tokens"
