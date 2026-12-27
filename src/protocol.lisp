@@ -133,24 +133,18 @@ Untagged user, session and conversation IDs default to spans only."
 
 ;;; Redaction — same key set journal / logs / spans share (A6/A7).
 
-(defparameter *default-redaction-patterns*
-  '("password" "passwd" "passphrase" "secret" "authorization" "api-key" "private-key"
-    "token" "cookie" "set-cookie" "credential")
-  "Key patterns of MAKE-DEFAULT-REDACTION-POLICY. Matched on lower-case keys
-with camelCase split at word starts: apiKey, accessToken, Set-Cookie. A pattern
-of two words also matches them written as one: apikey, APIKEY.")
-
 (defclass redaction-policy ()
   ((patterns :initarg :patterns
              :accessor redaction-policy-patterns
-             :initform *default-redaction-patterns*)))
+             :initform redaction-protocol:*secret-key-patterns*))
+  (:documentation "What to redact: PATTERNS as in REDACTION-PROTOCOL:SECRET-KEY-P."))
 
 (defun redaction-policy-p (x)
   (typep x 'redaction-policy))
 
 (defun make-default-redaction-policy (&key patterns)
   (make-instance 'redaction-policy
-                 :patterns (or patterns *default-redaction-patterns*)))
+                 :patterns (or patterns redaction-protocol:*secret-key-patterns*)))
 
 (defun %effective-redaction-policy (&optional provider)
   (or *redaction-policy*
@@ -164,63 +158,36 @@ of two words also matches them written as one: apikey, APIKEY.")
     ((symbolp key) (string-downcase (symbol-name key)))
     (t (princ-to-string key))))
 
-(defun %split-camel (string)
-  "STRING with a - before each upper-case letter that follows a lower-case
-letter or digit: apiKey → api-Key."
-  (with-output-to-string (o)
-    (loop for prev = nil then c
-          for c across string
-          do (when (and prev (upper-case-p c)
-                        (or (lower-case-p prev) (digit-char-p prev)))
-               (write-char #\- o))
-             (write-char c o))))
+(defgeneric redact-text (policy text)
+  (:documentation "TEXT with its secrets redacted under POLICY: attribute values,
+exception messages and baggage go through it. The method of REDACTION-POLICY
+uses REDACTION-PROTOCOL:REDACT-TEXT; a policy class of your own can do more.
+NIL policy is identity.")
+  (:method ((policy null) text)
+    text)
+  (:method ((policy redaction-policy) text)
+    (redaction-protocol:redact-text text :patterns (redaction-policy-patterns policy))))
 
-(defun %normal-key (key)
-  "KEY as a lower-case string, camelCase split by -."
-  (string-downcase (%split-camel (%attribute-key-string key))))
-
-(defun %key-segments (key)
-  (let ((s (%normal-key key)))
-    (loop for start = 0 then (1+ pos)
-          for pos = (position-if (lambda (c) (find c ".-_ ")) s :start start)
-          collect (subseq s start (or pos (length s)))
-          while pos)))
-
-(defun %secret-attribute-key-p (key patterns)
-  "Match password/secret/authorization/api-key/token without eating input_tokens."
-  (let* ((raw (%normal-key key))
-         (dashed (substitute-if #\- (lambda (c) (find c "_ ")) raw))
-         (joined (remove-if (lambda (c) (find c ".-_ ")) raw))
-         (segments (%key-segments key)))
-    (flet ((token-p (segment)
-             ;; accesstoken too. No plural: input_tokens is a count
-             (let ((start (- (length segment) (length "token"))))
-               (and (>= start 0) (string= "token" segment :start2 start)))))
-      (some (lambda (pattern)
-              (let ((p (string-downcase (substitute #\- #\_ pattern))))
-                (cond
-                  ((string= p "token")
-                   (some #'token-p segments))
-                  ((string= p "api-key")
-                   (or (search "apikey" joined)
-                       (and (member "api" segments :test #'string=)
-                            (member "key" segments :test #'string=))))
-                  (t
-                   (or (search p dashed)
-                       (and (find #\- p) (search (remove #\- p) joined)))))))
-            patterns))))
+(defun %redact-value (policy value)
+  "VALUE with the secrets in its strings redacted."
+  (flet ((redact (item) (%redact-value policy item)))
+    (typecase value
+      (string (redact-text policy value))
+      (cons (cons (redact (car value)) (redact (cdr value))))
+      (vector (if (some #'stringp value) (map 'vector #'redact value) value))
+      (t value))))
 
 (defgeneric redact-attributes (policy attributes)
-  (:documentation "PLIST in, PLIST out. NIL policy is identity.")
+  (:documentation "PLIST in, PLIST out: attributes with a secret key are left
+out, and the secrets in the strings of the others redacted, as by
+REDACTION-PROTOCOL:REDACT-TEXT. NIL policy is identity.")
   (:method ((policy null) attributes)
     attributes)
   (:method ((policy redaction-policy) attributes)
-    (loop for (k v) on attributes by #'cddr
-          unless (%secret-attribute-key-p k (redaction-policy-patterns policy))
-            collect k and collect v)))
-
-;;; Redaction inside text (#28): the value after a secret key. When the end of
-;;; a value is unclear, more is removed rather than less.
+    (loop with patterns = (redaction-policy-patterns policy)
+          for (k v) on attributes by #'cddr
+          unless (redaction-protocol:secret-key-p k :patterns patterns :value v)
+            collect k and collect (%redact-value policy v))))
 
 ;;; Limits (#21) and the one path every stored attribute takes (#19).
 
@@ -395,9 +362,8 @@ out when *RECORD-EXCEPTION-MESSAGES* is NIL.")
                                          (string (type-of condition))
                                          (and *record-exception-messages*
                                               (list "exception.message"
-                                                    (redact-text
-                                                     (%effective-redaction-policy backend)
-                                                     (princ-to-string condition)))))))
+                                                    (redact-text (%effective-redaction-policy backend)
+                                                                 (princ-to-string condition)))))))
     span)
   (:method ((backend null) span condition &key)
     (record-span-exception (%ensure-backend) span condition)))
